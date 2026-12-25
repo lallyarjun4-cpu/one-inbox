@@ -4,9 +4,11 @@ import { problemWords } from '../lib/client/problems.ts';
 import { go, hrefFor, listOf, useRoute, type Route } from '../lib/client/route.ts';
 import type { Account, SignInProblem } from '../lib/types.ts';
 import { AccountsPage } from './AccountsPage.tsx';
+import type { Added } from './App.tsx';
 import { CodesPage } from './CodesPage.tsx';
 import { useAppState, useStore } from './context.tsx';
 import { MessagePane } from './MessagePane.tsx';
+import { Overview } from './Overview.tsx';
 import { Reader } from './Reader.tsx';
 import { Icon, type IconName } from './ui/Icon.tsx';
 import { Stamp } from './ui/Stamp.tsx';
@@ -17,13 +19,14 @@ export interface Filter {
   unread: boolean;
 }
 
-export function Shell({ problem }: { problem: SignInProblem | null }) {
+export function Shell({ problem, added }: { problem: SignInProblem | null; added: Added | null }) {
   const store = useStore();
   const route = useRoute();
   const me = useAppState((state) => state.me);
   const loadProblem = useAppState((state) => state.problem);
   const [filter, setFilter] = useState<Filter>({ unread: false });
   const [notice, setNotice] = useState(problem);
+  const [news, setNews] = useState(added);
   const places = usePlaces(route);
 
   // The address keeps no trace of ?problem= or ?added=, or a reload would say it again.
@@ -40,11 +43,13 @@ export function Shell({ problem }: { problem: SignInProblem | null }) {
   const codes = route.page === 'promos' && route.tab === 'codes';
   const box = route.page === 'promos' ? 'promos' : 'inbox';
   const empty = me.accounts.length === 0 && route.page !== 'accounts';
-  const wide = empty || route.page === 'accounts' || (codes && !route.messageId);
+  const wide = empty || route.page === 'overview' || route.page === 'accounts' || (codes && !route.messageId);
+  const newest = news && me.accounts.find((account) => account.id === news.id);
+  const pick = (id: string | undefined) => setFilter({ ...filter, accountId: id });
 
   return (
     <div className="app" data-wide={wide || undefined} data-reading={(!wide && route.messageId !== null) || undefined}>
-      <Side route={route} accounts={me.accounts} accountId={accountId} onPick={(id) => setFilter({ ...filter, accountId: id })} />
+      <Side route={route} accounts={me.accounts} accountId={accountId} onPick={pick} />
       <main ref={places} className="pane list-pane">
         {notice && (
           <div className="notice urgent" role="alert">
@@ -54,8 +59,23 @@ export function Shell({ problem }: { problem: SignInProblem | null }) {
             </button>
           </div>
         )}
+        {newest && (
+          <div className="notice news" role="status">
+            <p>
+              {newest.email} is connected.{news.fromDiscord && ' You can go back to Discord now, or look around here.'}
+            </p>
+            <button type="button" className="link-button" onClick={() => void store.connect()}>
+              Add another
+            </button>
+            <button type="button" className="link-button" onClick={() => setNews(null)}>
+              Close
+            </button>
+          </div>
+        )}
         {empty ? (
           <FirstMailbox name={me.user.name} />
+        ) : route.page === 'overview' ? (
+          <Overview me={me} onPick={pick} />
         ) : route.page === 'accounts' ? (
           <AccountsPage me={me} />
         ) : codes ? (
@@ -167,6 +187,7 @@ interface Place {
 }
 
 const PLACES: Place[] = [
+  { label: 'Overview', icon: 'overview', route: { page: 'overview', messageId: null } },
   { label: 'Inbox', icon: 'inbox', route: { page: 'inbox', messageId: null } },
   { label: 'Promos', icon: 'promos', route: { page: 'promos', tab: 'codes', messageId: null } },
   { label: 'Accounts', icon: 'accounts', route: { page: 'accounts', messageId: null } },
@@ -221,7 +242,7 @@ interface SideProps {
 function Side({ route, accounts, accountId, onPick }: SideProps) {
   const pick = (id: string | undefined) => {
     onPick(id);
-    if (route.page === 'accounts') go({ page: 'inbox', messageId: null });
+    if (route.page === 'accounts' || route.page === 'overview') go({ page: 'inbox', messageId: null });
   };
   return (
     <nav className="side" aria-label="Main">

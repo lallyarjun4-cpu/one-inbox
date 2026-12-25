@@ -91,7 +91,9 @@ export async function isMember(discordId: string): Promise<boolean> {
     await discord('GET', `/guilds/${encodeURIComponent(serverId)}/members/${encodeURIComponent(discordId)}`);
     return true;
   } catch (error) {
-    if (error instanceof DiscordRefusal && error.status === 404) return false;
+    // Only when Discord says it about the person. A bot that was taken out of the server gets a 404 as well,
+    // and that must not log everybody out.
+    if (error instanceof DiscordRefusal && (error.code === 10007 || error.code === 10013)) return false;
     throw error;
   }
 }

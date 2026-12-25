@@ -147,6 +147,25 @@ const STEPS: string[] = [
   alter table one_inbox.code_marks enable row level security;
   alter table one_inbox.sender_rules enable row level security;
   `,
+  `
+  -- Codes somebody has been shown in Discord. "Grab promo codes" only gives them the others.
+  create table one_inbox.codes_seen (
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    offer_id text not null,                      -- store and code, see offers.ts
+    last_day date,                               -- as it was then: a code sent again after that is new
+    seen_at timestamptz not null,
+    primary key (user_id, offer_id)
+  );
+  alter table one_inbox.codes_seen enable row level security;
+
+  -- Somebody pressed "Add email" in Discord. Their message there changes once a mailbox is connected.
+  create table one_inbox.adding (
+    discord_id text primary key,
+    token text not null,                         -- sealed. Discord takes it for 15 minutes
+    until timestamptz not null
+  );
+  alter table one_inbox.adding enable row level security;
+  `,
 ];
 
 export async function migrate(connection: Connection): Promise<void> {

@@ -11,25 +11,28 @@ import { endTrip, redirectUri, startTrip, Stopped, travel } from './trip.ts';
 const ISSUER = 'https://discord.com'; // Discord signs its answers with this
 
 export function leaveForDiscord(request: Request): Promise<Response> {
-  return travel('discord', async (cookies) => {
-    if (settingProblem('DISCORD_BOT_TOKEN') || settingProblem('DISCORD_CLIENT_SECRET') || settingProblem('APP_SECRET')) {
-      throw new Stopped('setup', 'a setting for logging in is missing');
-    }
-    const { appId } = await asBot(site());
-    const trip = startTrip(request, 'discord', cookies);
-    const page = new URL(`${env().discordBase}/oauth2/authorize`);
-    page.search = new URLSearchParams({
-      client_id: appId,
-      response_type: 'code',
-      redirect_uri: redirectUri(request, 'discord'),
-      scope: 'identify',
-      prompt: 'none', // whoever said yes before goes straight through
-      state: trip.state,
-      code_challenge: trip.challenge,
-      code_challenge_method: 'S256',
-    }).toString();
-    return page.href;
-  });
+  return travel('discord', (cookies) => discordPage(request, cookies));
+}
+
+/** The address of Discord's own page. `about.member`: only this person may come back from it. */
+export async function discordPage(request: Request, cookies: string[], about: { member?: string; next?: string } = {}): Promise<string> {
+  if (settingProblem('DISCORD_BOT_TOKEN') || settingProblem('DISCORD_CLIENT_SECRET') || settingProblem('APP_SECRET')) {
+    throw new Stopped('setup', 'a setting for logging in is missing');
+  }
+  const { appId } = await asBot(site());
+  const trip = startTrip(request, 'discord', cookies, about);
+  const page = new URL(`${env().discordBase}/oauth2/authorize`);
+  page.search = new URLSearchParams({
+    client_id: appId,
+    response_type: 'code',
+    redirect_uri: redirectUri(request, 'discord'),
+    scope: 'identify',
+    prompt: 'none', // whoever said yes before goes straight through
+    state: trip.state,
+    code_challenge: trip.challenge,
+    code_challenge_method: 'S256',
+  }).toString();
+  return page.href;
 }
 
 export function backFromDiscord(request: Request): Promise<Response> {
@@ -45,6 +48,9 @@ export function backFromDiscord(request: Request): Promise<Response> {
     const token = await swapCode(code, trip.verifier, redirectUri(request, 'discord'));
     const user = await discord<{ id?: unknown; username?: unknown; global_name?: unknown }>('GET', '/users/@me', { bearer: token });
     if (typeof user?.id !== 'string' || !/^\d{5,25}$/.test(user.id)) throw new Stopped('discord', 'Discord did not say who they are');
+    // A link from the bot is for whoever pressed the button there, and nobody else. Passed on, it would
+    // log somebody in for a trip that isn't theirs.
+    if (trip.member && trip.member !== user.id) throw new Stopped('somebody-else', 'the link was made for somebody else');
     if (!(await asBot(isMember(user.id)))) throw new Stopped('not-member', 'not in the server');
 
     const names = [user.global_name, user.username].map((name) => oneLine(String(name ?? ''), 100));
@@ -54,7 +60,7 @@ export function backFromDiscord(request: Request): Promise<Response> {
       [user.id, names.find(Boolean) ?? 'Somebody'],
     );
     cookies.push(await startSession(request, row!.id));
-    return '/';
+    return trip.next ?? '/';
   });
 }
 

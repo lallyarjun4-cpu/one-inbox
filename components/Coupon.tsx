@@ -80,8 +80,8 @@ function ShareSheet({ offer, onClose }: { offer: Offer; onClose(): void }) {
     <Sheet title={`Share ${offer.code} on Discord?`} onClose={onClose}>
       <div className="sheet-text">
         <p>
-          Everybody in the channel will see the code, that it is from {offer.store}, and what it is for. They won’t see
-          your name, your email, or anything else from the email.
+          Everybody in the channel will see the code, that it is from {offer.store}, what it is for, and that you shared it.
+          Nothing else from the email goes there.
         </p>
         <p>Some codes only work once, or only for you. If you still want to use this one, use it first.</p>
       </div>

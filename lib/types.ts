@@ -162,6 +162,7 @@ export type SignInProblem =
   | 'cancelled' // they pressed Cancel or No at Discord or Microsoft
   | 'expired' // took too long, or came back in another browser
   | 'not-member' // not in the Discord server this site is for
+  | 'somebody-else' // a link the bot made for one person, opened by another
   | 'taken' // that mailbox is connected to another person's inbox here
   | 'approval' // a work or school account that needs its IT admin to say yes
   | 'no-mailbox' // a Microsoft account with no Outlook mailbox

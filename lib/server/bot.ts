@@ -1,200 +1,275 @@
-// The Discord bot. There is no program running all the time: Discord sends what people press to
-// POST /api/discord, signed, and we answer within three seconds. The signature is the only thing that
-// says a request really came from Discord, so it is checked first and nothing happens without it.
+// The Discord bot. No program runs all the time: Discord sends what people press or type to
+// POST /api/discord, and shows them what comes back. See "The Discord bot" in docs/ARCHITECTURE.md.
+//
+// The panel is in a channel everybody can read. What belongs to one person only ever goes into a message
+// that is theirs alone: see `reply`.
 
 import { createPublicKey, verify } from 'node:crypto';
-import type { MessageQuery } from '../types.ts';
+import { setTimeout as pause } from 'node:timers/promises';
+import { after } from 'next/server';
 import { listAccounts } from './accounts.ts';
-import { today as todayWhere } from './clock.ts';
+import { seal, unseal } from './crypto.ts';
 import { db } from './db.ts';
-import { discord, DiscordRefusal, site, type Site } from './discord.ts';
+import { discord, DiscordRefusal, site } from './discord.ts';
 import { env } from './env.ts';
+import { moveToPast, sortCodes } from './grab.ts';
 import { Problem, siteOrigin } from './http.ts';
 import { listMessages } from './messages.ts';
-import { listOffers } from './offers.ts';
-import { codesMessage, inboxMessage, loginMessage, panelMessage, PER_PAGE, type BotMessage } from './panel.ts';
-import { storable } from './text.ts';
+import { addEmail, CODES, connected, EMAILS, inbox, newCodes, panel, part, pastCodes, say, type BotMessage, type Reader } from './panel.ts';
+import { requireOwner, wakeMailboxes } from './session.ts';
+import { syncPerson } from './sync.ts';
+import { isUuid, oneLine } from './text.ts';
 
-// What Discord sends us (only the parts we read).
+// What comes in. Picking from a list counts as a button.
+const [PING, COMMAND, BUTTON] = [1, 2, 3];
+// What goes out: a new message, "thinking" with the message following later, or a change of the message
+// the button is on, later or now.
+const [PONG, SAY, THINK, CHANGE_LATER, CHANGE] = [1, 4, 5, 6, 7];
+const PRIVATE = 1 << 6; // only the person who pressed sees the message
+
+const IN_TIME = 1_500; // Discord gives up after three seconds, and the answer has to travel too
+const TOO_OLD = 5 * 60; // seconds
+
+/** The parts of what Discord sends that matter here. */
 interface Interaction {
-  type: number; // 1 ping, 2 command, 3 button
-  data?: { name?: string; custom_id?: string };
+  type: number;
+  token: string; // for filling in an answer later
   guild_id?: string;
   channel_id?: string;
   member?: { user?: { id?: string } };
-  user?: { id?: string };
+  data?: { name?: string; custom_id?: string; values?: string[] };
+  message?: { flags?: number }; // the one the button is on
 }
 
-const PONG = reply(1);
-const MESSAGE = 4; // a new message
-const UPDATE = 7; // change the message the button is on (for Newer/Older)
+interface Answer {
+  message: BotMessage;
+  delivered?: () => Promise<void>; // once they have it
+}
 
-/** Answers one thing Discord sent. Always 200 for anything Discord will send; 401 for a bad signature. */
-export async function handleInteraction(request: Request): Promise<Response> {
-  const body = await request.text();
-  const ok = await wellSigned(request, body);
-  if (!ok) return new Response('bad signature', { status: 401 });
-
-  let event: Interaction;
+export async function answerDiscord(request: Request): Promise<Response> {
   try {
-    event = JSON.parse(body) as Interaction;
-  } catch {
-    return new Response('bad request', { status: 400 });
-  }
-  if (event.type === 1) return PONG;
-
-  const url = env().liveUrl ?? siteOrigin(request);
-  try {
-    if (event.type === 2) return answer(await onCommand(event, url));
-    if (event.type === 3) return answer(await onButton(event, url), event.data?.custom_id?.startsWith('codes:') || event.data?.custom_id?.startsWith('inbox:') ? UPDATE : MESSAGE);
+    const event = await fromDiscord(request);
+    if (!event) return new Response('Not signed by Discord.', { status: 401 });
+    const address = env().liveUrl ?? siteOrigin(request);
+    if (event.type === PING) return send({ type: PONG });
+    if (event.type === COMMAND) return await reply(event, setUp(event, address));
+    if (event.type === BUTTON) return await reply(event, pressed(event, address));
+    return new Response('Nothing this bot knows.', { status: 400 });
   } catch (error) {
     report(error);
-    return answer(justText('Something went wrong. Try again in a moment.'));
-  }
-  return PONG;
-}
-
-/** Checks Discord's signature over timestamp + body with the app's public key. */
-async function wellSigned(request: Request, body: string): Promise<boolean> {
-  const signature = request.headers.get('x-signature-ed25519');
-  const timestamp = request.headers.get('x-signature-timestamp');
-  if (!signature || !timestamp || !/^[0-9a-f]+$/i.test(signature)) return false;
-  let key: string;
-  try {
-    key = (await site()).publicKey;
-  } catch {
-    return false; // no token set yet, or Discord unreachable: treat as unsigned
-  }
-  if (!/^[0-9a-f]{64}$/i.test(key)) return false;
-  try {
-    const publicKey = createPublicKey({
-      key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(key, 'hex')]),
-      format: 'der',
-      type: 'spki',
-    });
-    return verify(null, Buffer.from(timestamp + body), publicKey, Buffer.from(signature, 'hex'));
-  } catch {
-    return false;
+    return new Response('Something went wrong here.', { status: 500 });
   }
 }
 
-/** /setup, run in the channel where people should log in. Only an owner of the Discord app may. */
-async function onCommand(event: Interaction, url: string): Promise<BotMessage> {
-  if (event.data?.name !== 'setup') return justText('That command isn’t used any more.');
-  const who = invoker(event);
-  const current = await site();
-  if (!who || !current.ownerIds.includes(who)) {
-    return justText('Only the person who set up this Discord app can run this.');
+/** What Discord sent, or null when it didn't come from Discord. Discord tries a wrong signature now and
+ *  then, and stops using an address that lets one through. */
+async function fromDiscord(request: Request): Promise<Interaction | null> {
+  const signature = request.headers.get('x-signature-ed25519') ?? '';
+  const time = request.headers.get('x-signature-timestamp') ?? '';
+  if (!/^[0-9a-f]{128}$/i.test(signature) || !/^\d{1,12}$/.test(time)) return null;
+  if (Math.abs(Date.now() / 1000 - Number(time)) > TOO_OLD) return null; // a real one, sent again by somebody else
+  if (Number(request.headers.get('content-length')) > 1_000_000) return null;
+  const body = Buffer.from(await request.arrayBuffer());
+  const x = Buffer.from((await site()).publicKey, 'hex').toString('base64url');
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x } });
+  const real = verify(null, Buffer.concat([Buffer.from(time), body]), key, Buffer.from(signature, 'hex'));
+  return real ? (JSON.parse(body.toString()) as Interaction) : null;
+}
+
+/** Always private. A button on the panel gets a new message only they can see. The panel itself, which
+ *  everybody can see, never changes: only a message that is theirs already does. */
+async function reply(event: Interaction, work: Promise<Answer>): Promise<Response> {
+  const answer = work.catch((error): Answer => {
+    report(error);
+    return { message: say('That didn’t work. Try again in a minute.') };
+  });
+  const theirs = isTheirs(event);
+  const ready = await Promise.race([answer, pause(IN_TIME, null, { ref: false })]);
+  if (ready) {
+    if (ready.delivered) after(() => ready.delivered!().catch(report));
+    return send(theirs ? { type: CHANGE, data: ready.message } : { type: SAY, data: { ...ready.message, flags: PRIVATE } });
   }
-  if (!event.guild_id || !event.channel_id) {
-    return justText('Run /setup in the channel where you want people to log in.');
-  }
-  // Post the panel first: if the bot can't write here, nothing is saved and we say so.
+  after(async () => {
+    const { message, delivered } = await answer;
+    await fillIn(event.token, message);
+    await delivered?.();
+  });
+  return send(theirs ? { type: CHANGE_LATER } : { type: THINK, data: { flags: PRIVATE } });
+}
+
+const isTheirs = (event: Interaction) => ((event.message?.flags ?? 0) & PRIVATE) !== 0;
+
+async function fillIn(token: string, message: BotMessage): Promise<void> {
+  const path = `/webhooks/${(await site()).appId}/${token}/messages/@original`;
   try {
-    await discord('POST', `/channels/${event.channel_id}/messages`, { body: panelMessage(url) });
+    await discord('PATCH', path, { body: message });
+  } catch {
+    // It can overtake the "thinking" it belongs to, and then Discord doesn't know it yet.
+    await pause(1_000);
+    await discord('PATCH', path, { body: message });
+  }
+}
+
+/** /setup, typed by the owner in the channel where the buttons should be. */
+async function setUp(event: Interaction, address: string): Promise<Answer> {
+  const { guild_id: server, channel_id: channel } = event;
+  if (event.data?.name !== 'setup' || !server || !channel) return { message: say('That doesn’t work here.') };
+  if (!(await site()).ownerIds.includes(whoIs(event))) return { message: say('Only the owner of this bot can do that.') };
+  try {
+    await discord('POST', `/channels/${encodeURIComponent(channel)}/messages`, { body: panel(address) });
   } catch (error) {
-    if (error instanceof DiscordRefusal && (error.status === 403 || error.code === 50001 || error.code === 50013)) {
-      return justText('I can’t post in this channel. Give me permission to see it and send messages, then run /setup again.');
-    }
-    throw error;
+    if (!(error instanceof DiscordRefusal) || (error.status !== 403 && error.status !== 404)) throw error;
+    return {
+      message: say('I’m not allowed to write in this channel. In the channel’s settings, under Permissions, let me view the channel and send messages. Then type /setup again.'),
+    };
   }
-  const name = await serverName(current, event.guild_id);
-  await db.query(
-    'update one_inbox.site set server_id = $1, server_name = $2, channel_id = $3, updated_at = now() where only_one',
-    [event.guild_id, name, event.channel_id],
+  const guild = await discord<{ name?: string }>('GET', `/guilds/${encodeURIComponent(server)}`).catch(() => null);
+  await db.query('update one_inbox.site set server_id = $1, server_name = $2, channel_id = $3, updated_at = now()', [
+    server,
+    oneLine(guild?.name ?? '', 100) || null,
+    channel,
+  ]);
+  return { message: say('Done. The buttons are in this channel, and everybody in this server can log in now.') };
+}
+
+async function pressed(event: Interaction, address: string): Promise<Answer> {
+  if (event.guild_id !== (await site()).serverId) return { message: say('One Inbox isn’t set up for this server.') };
+  const to: Reader = { site: address, member: whoIs(event) };
+  const [list, second = '', third = ''] = (event.data?.custom_id ?? '').split(':');
+  const [person] = await db.query<{ id: string; mailboxes: number }>(
+    `update one_inbox.users u set seen_at = now() where discord_id = $1
+     returning id, (select count(*)::int from one_inbox.accounts where user_id = u.id) as mailboxes`,
+    [to.member],
   );
-  return justText('All set. The buttons are posted below, and anybody in this server can now log in.');
+  // Nobody has to log in on the site first: Discord says who they are, and adding a mailbox does the rest.
+  if (list === 'add' || !person?.mailboxes) {
+    await keepMessage(event);
+    return { message: addEmail(person ? await listAccounts(person.id) : [], list === 'add', to) };
+  }
+
+  const page = Number.parseInt(second, 10) || 0;
+  if (list === 'past') {
+    const { past } = await sortCodes(person.id, Number.POSITIVE_INFINITY);
+    return { message: pastCodes(part(past, page, CODES), to) };
+  }
+
+  if (!second) {
+    // Not when they only turn the page.
+    await wakeMailboxes(person.id);
+    await catchUp(person.id);
+  }
+  const accounts = await listAccounts(person.id);
+  if (list === 'grab') {
+    const since = Number(third) || Date.now();
+    const { fresh, past } = await sortCodes(person.id, since);
+    const codes = part(fresh, page, CODES);
+    return {
+      message: newCodes(codes, since, past.length > 0, accounts, to),
+      delivered: () => moveToPast(person.id, codes.items, since),
+    };
+  }
+
+  const wanted = event.data?.values?.[0] ?? third;
+  const accountId = isUuid(wanted) && accounts.some((account) => account.id === wanted) ? wanted : null;
+  const { items, nextCursor } = await listMessages(person.id, { box: 'inbox', accountId: accountId ?? undefined, limit: 100 });
+  return { message: inbox(part(items, page, EMAILS), nextCursor !== null, accountId, accounts, to) };
 }
 
-/** My codes / My inbox, and their Newer/Older buttons. Everything here is private to the presser. */
-async function onButton(event: Interaction, url: string): Promise<BotMessage> {
-  const [kind, where = '0'] = (event.data?.custom_id ?? '').split(':');
-  const page = Math.max(0, Math.min(1000, Number(where) || 0));
-  const userId = await userOf(invoker(event));
-  if (!userId) return loginMessage(url);
+const lock = (member: string) => `message to ${member}`;
 
-  if (kind === 'codes') {
-    const offers = await listOffers(userId, { today: todayWhere(), show: 'active' });
-    return codesMessage(offers, page, todayWhere(), url);
-  }
-  if (kind === 'inbox') {
-    const query: MessageQuery = { box: 'inbox', limit: PER_PAGE * 8 };
-    const [{ items }, accounts] = await Promise.all([listMessages(userId, query), listAccounts(userId)]);
-    return inboxMessage(items, accounts, page, url);
-  }
-  return justText('That button isn’t used any more.');
+/** They are off to Microsoft's page, and the message they came from should say so when it worked. Discord
+ *  lets it be changed for 15 minutes. */
+async function keepMessage(event: Interaction): Promise<void> {
+  await db.query('delete from one_inbox.adding where until < now()');
+  await db.query(
+    `insert into one_inbox.adding (discord_id, token, until) values ($1, $2, now() + interval '14 minutes')
+     on conflict (discord_id) do update set token = excluded.token, until = excluded.until`,
+    [whoIs(event), seal(event.token, lock(whoIs(event)))],
+  );
 }
 
-/** Tells Discord where to send button presses, and registers /setup. Called from the setup page. */
+/** A mailbox was connected. Whoever came from Discord finds it there too. */
+export async function tellDiscord(userId: string, email: string): Promise<void> {
+  try {
+    const [row] = await db.query<{ discord_id: string; token: string }>(
+      `select a.discord_id, a.token from one_inbox.adding a join one_inbox.users u using (discord_id)
+       where u.id = $1 and a.until > now()`,
+      [userId],
+    );
+    const token = row && unseal(row.token, lock(row.discord_id));
+    if (token) await fillIn(token, connected(email));
+  } catch (error) {
+    report(error); // the site says it as well
+  }
+}
+
+const whoIs = (event: Interaction) => event.member?.user?.id ?? '';
+
+/** The site checks the mailboxes while it is open. Somebody who only uses Discord never has it open, so
+ *  their mailboxes are checked when they press a button. */
+async function catchUp(userId: string): Promise<void> {
+  const [row] = await db.query<{ due: boolean }>(
+    `select exists (
+       select from one_inbox.accounts
+       where user_id = $1 and status <> 'reconnect' and coalesce(lock_until, 'epoch') < now() - interval '30 seconds'
+     ) as due`,
+    [userId],
+  );
+  if (!row?.due) return;
+  const check = syncPerson(userId, 5_000).catch(report);
+  // The newest emails come first, and nobody waits longer for them than this. Older ones follow after the answer.
+  after(async () => {
+    const until = Date.now() + 30_000;
+    let result = await check;
+    while (result?.more && Date.now() < until) result = await syncPerson(userId, 10_000).catch(report);
+  });
+  await Promise.race([check, pause(10_000, undefined, { ref: false })]);
+}
+
+/** From the setup page: tells Discord about /setup, and where to send what people press. */
 export async function connectDiscord(request: Request): Promise<void> {
-  const { appId } = await asSetup(site());
-  const endpoint = `${env().liveUrl ?? siteOrigin(request)}/api/discord`;
+  const { liveUrl } = env();
+  // Never the address this request came in on: anybody can write anything there, and Discord would then
+  // send what people press to that place.
+  if (!liveUrl) throw new Problem('bad-request', 'Fill in APP_URL in the site’s settings first: the address people open this site at, starting with https://');
+  const { appId, serverId } = await asSetup(site());
+  if (serverId) await requireOwner(request); // the site is in use
+  const endpoint = `${liveUrl}/api/discord`;
   await asSetup(
     discord('PUT', `/applications/${appId}/commands`, {
       body: [
         {
           name: 'setup',
-          description: 'Set up One Inbox in this channel',
-          type: 1,
+          description: 'Put the One Inbox buttons in this channel',
           contexts: [0], // servers only
-          default_member_permissions: String(1 << 5), // only people who can manage the server see it
+          default_member_permissions: String(1 << 5), // only shown to people who manage the server
         },
       ],
     }),
   );
-  // Discord checks the address answers correctly before it saves it, so this must run on the live site.
+  // Discord tries the address before it takes it.
   await asSetup(discord('PATCH', '/applications/@me', { body: { interactions_endpoint_url: endpoint } }));
+  await db.query('update one_inbox.site set endpoint = $1, updated_at = now()', [endpoint]);
 }
 
-function asSetup<T>(work: Promise<T>): Promise<T> {
-  return work.catch((error) => {
+async function asSetup<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
     if (error instanceof DiscordRefusal && error.status === 401) {
-      throw new Problem('bad-request', 'Discord no longer accepts this bot’s token. Reset it on the Bot page of your app and put the new one in the settings.');
+      throw new Problem('bad-request', 'Discord does not accept the bot’s token any more. Press Reset Token on the Bot page of your app at Discord and put the new one in the settings.');
     }
     if (error instanceof DiscordRefusal && error.status === 400) {
-      throw new Problem('bad-request', 'Discord wouldn’t accept the address of this site. It has to be the live https address, reachable from the internet.');
+      throw new Problem('bad-request', 'Discord could not reach this site. Check that it opens for somebody who isn’t logged in to Vercel, and try again in a minute.');
     }
     throw error;
-  });
-}
-
-function invoker(event: Interaction): string | null {
-  const id = event.member?.user?.id ?? event.user?.id;
-  return typeof id === 'string' && /^\d{5,25}$/.test(id) ? id : null;
-}
-
-async function userOf(discordId: string | null): Promise<string | null> {
-  if (!discordId) return null;
-  const [row] = await db.query<{ id: string }>('select id from one_inbox.users where discord_id = $1', [discordId]);
-  return row?.id ?? null;
-}
-
-async function serverName(current: Site, guildId: string): Promise<string> {
-  if (current.serverId === guildId && current.serverName) return current.serverName;
-  try {
-    const guild = await discord<{ name?: unknown }>('GET', `/guilds/${guildId}`);
-    return storable(typeof guild.name === 'string' ? guild.name : '').trim().slice(0, 100) || 'your server';
-  } catch {
-    return 'your server';
   }
 }
 
-function justText(content: string): BotMessage {
-  return { content, flags: 1 << 6, allowed_mentions: { parse: [] } };
-}
+const send = (answer: { type: number; data?: object }) => Response.json(answer, { headers: { 'cache-control': 'no-store' } });
 
-function answer(message: BotMessage, type: number = MESSAGE): Response {
-  return reply(type, message);
-}
-
-function reply(type: number, data?: BotMessage): Response {
-  return new Response(JSON.stringify(data ? { type, data } : { type }), {
-    status: 200,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  });
-}
-
+/** What kind of trouble it was. Never more: a message can quote somebody's mail. */
 function report(error: unknown): void {
-  const { name, code } = (error ?? {}) as { name?: string; code?: unknown };
-  console.error(`Discord interaction failed: ${name ?? 'unknown'} ${String(code ?? '')}`);
+  const { name, status, code } = (error ?? {}) as { name?: unknown; status?: unknown; code?: unknown };
+  console.error(`Discord bot: ${String(name)} ${String(status ?? '')} ${String(code ?? '')}`.trim());
 }

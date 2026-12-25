@@ -1,170 +1,247 @@
-// What the bot writes in Discord: the panel it posts once, and the private answers to "My codes" and
-// "My inbox". Pure functions, so they are easy to test and hold no secrets. Everything people typed into
-// an email is escaped and can never ping anybody (allowed_mentions is empty on every message we send).
+// What the bot says: only words and buttons. bot.ts decides who gets to see it.
+//
+// Plain messages without embeds, because some servers don't let bots post those.
 
 import type { Account, MessageSummary, Offer } from '../types.ts';
-
-const EPHEMERAL = 1 << 6; // only the person who pressed sees it
-const QUIET = 1 << 2; // no link previews, so a shop URL doesn't unfurl in the private view
-export const PER_PAGE = 8;
+import { earliestToday } from './clock.ts';
+import { oneLine } from './text.ts';
 
 export interface BotMessage {
-  content: string;
-  flags?: number;
-  allowed_mentions: { parse: [] };
-  components?: Row[];
+  content: string; // 2000 characters at most, or Discord refuses it
+  components: Row[];
+  allowed_mentions: { parse: [] }; // nothing the bot says pings anybody
 }
 
 interface Row {
   type: 1;
-  components: Button[];
+  components: (Button | Picker)[];
 }
 
 interface Button {
   type: 2;
-  style: number; // 2 grey, 5 link
+  style: 1 | 2 | 5; // blue, grey, link
   label: string;
   custom_id?: string;
   url?: string;
   disabled?: boolean;
 }
 
-/** The buttons the bot posts in the channel, once, for everyone. */
-export function panelMessage(siteUrl: string): BotMessage {
-  return {
-    content: [
-      '**One Inbox**',
-      'Connect your Outlook, Hotmail and Live accounts and read them all in one place, with every promo code gathered for you.',
-      '',
-      'Press a button to see yours. Only you can see what they show.',
-    ].join('\n'),
-    allowed_mentions: { parse: [] },
-    components: [
-      {
-        type: 1,
-        components: [
-          { type: 2, style: 5, label: 'Log in', url: `${siteUrl}/` },
-          { type: 2, style: 2, label: 'My codes', custom_id: 'codes:0' },
-          { type: 2, style: 2, label: 'My inbox', custom_id: 'inbox:0' },
-        ],
-      },
-    ],
-  };
+interface Picker {
+  type: 3;
+  custom_id: string;
+  options: { label: string; value: string; default?: boolean }[];
 }
 
-/** Shown when somebody presses a button before they have logged in. */
-export function loginMessage(siteUrl: string): BotMessage {
-  return {
-    content: 'You haven’t logged in yet. Open One Inbox, log in with Discord and connect a mailbox, then come back and press the button again.',
-    flags: EPHEMERAL,
-    allowed_mentions: { parse: [] },
-    components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Open One Inbox', url: `${siteUrl}/` }] }],
-  };
+/** One page of a list. */
+export interface Part<T> {
+  items: T[];
+  page: number;
+  pages: number;
+  total: number;
 }
 
-/** The person's own codes, a page at a time. */
-export function codesMessage(offers: Offer[], page: number, today: string, siteUrl: string): BotMessage {
-  if (!offers.length) {
-    return note('You have no codes right now. As soon as a shop emails you one, it shows up here.', siteUrl);
-  }
-  const { items, nav, heading } = paginate(offers, page, 'codes', offers.length);
-  const lines = items.map((offer) => {
-    const bits = [`**${md(offer.store)}** — ${md(offer.headline)}`, `\`${md(offer.code)}\``];
-    const ends = endsText(offer.expiresOn, today);
-    if (ends) bits.push(`· ${ends}`);
-    const line = [bits.join('  ')];
-    if (offer.url) line.push(`<${safeUrl(offer.url)}>`);
-    return line.join('\n');
-  });
-  return {
-    content: `**Your codes**${heading}\n\n${lines.join('\n\n')}`,
-    flags: EPHEMERAL | QUIET,
-    allowed_mentions: { parse: [] },
-    components: nav,
-  };
+export function part<T>(all: T[], page: number, size: number): Part<T> {
+  const pages = Math.max(1, Math.ceil(all.length / size));
+  const at = Math.min(Math.max(page, 0), pages - 1);
+  return { items: all.slice(at * size, (at + 1) * size), page: at, pages, total: all.length };
 }
 
-/** The person's newest emails, a page at a time. */
-export function inboxMessage(messages: MessageSummary[], accounts: Account[], page: number, siteUrl: string): BotMessage {
-  if (!messages.length) {
-    return note('Your inbox is empty here. Connect a mailbox on the site and your mail will appear.', siteUrl);
-  }
-  const named = new Map(accounts.map((account) => [account.id, account.nickname || account.email]));
-  const { items, nav, heading } = paginate(messages, page, 'inbox', messages.length);
-  const lines = items.map((email) => {
-    const where = accounts.length > 1 ? `  ·  ${md(named.get(email.accountId) ?? 'a mailbox')}` : '';
-    const dot = email.isRead ? '' : '🔵 ';
-    return `${dot}**${md(email.from.name)}**${where}\n${md(email.subject)}\n<${siteUrl}/#/inbox/${encodeURIComponent(email.id)}>`;
-  });
-  return {
-    content: `**Your newest email**${heading}\n\n${lines.join('\n\n')}`,
-    flags: EPHEMERAL | QUIET,
-    allowed_mentions: { parse: [] },
-    components: nav,
-  };
-}
+export const CODES = 7; // on one page. Even with the longest names this fits in one message
+export const EMAILS = 5;
+const MAILBOXES = 24; // Discord's lists hold 25, and one is "All mailboxes"
 
-/** What the bot posts in the channel when somebody shares a code with everyone. No name goes with it:
- *  the channel sees the code, never who shared it. */
-export function sharedMessage(offer: Offer, today: string): BotMessage {
-  const lines = [`**${md(offer.store)}** — ${md(offer.headline)}`, `Code: \`${md(offer.code)}\``];
-  const ends = endsText(offer.expiresOn, today);
-  if (ends) lines.push(ends);
-  if (offer.url) lines.push(safeUrl(offer.url));
-  return { content: lines.join('\n'), allowed_mentions: { parse: [] } };
-}
-
-function note(content: string, siteUrl: string): BotMessage {
+export function say(content: string, ...rows: (Button | Picker)[][]): BotMessage {
   return {
     content,
-    flags: EPHEMERAL,
+    // Always there, also when empty: when a message changes, whatever isn't mentioned stays as it was.
+    components: rows.filter((row) => row.length).map((components) => ({ type: 1, components })),
     allowed_mentions: { parse: [] },
-    components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Open One Inbox', url: `${siteUrl}/` }] }],
   };
 }
 
-/** The slice to show, the Newer/Older buttons, and a "3 of 20" heading. */
-function paginate<T>(all: T[], page: number, kind: string, total: number): { items: T[]; nav: Row[]; heading: string } {
-  const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-  const here = Math.min(Math.max(page, 0), pages - 1);
-  const items = all.slice(here * PER_PAGE, here * PER_PAGE + PER_PAGE);
-  const heading = pages > 1 ? `  (${here + 1} of ${pages})` : '';
-  if (pages < 2) return { items, nav: [], heading };
-  return {
-    items,
-    heading,
-    nav: [
-      {
-        type: 1,
-        components: [
-          { type: 2, style: 2, label: '◀ Newer', custom_id: `${kind}:${here - 1}`, disabled: here === 0 },
-          { type: 2, style: 2, label: 'Older ▶', custom_id: `${kind}:${here + 1}`, disabled: here >= pages - 1 },
-        ],
-      },
+/** Who reads a message, and where its links go. */
+export interface Reader {
+  site: string;
+  member: string; // their Discord id
+}
+
+/** Straight to Microsoft's own page, to add a mailbox or to sign in again to the one given. See connect.ts. */
+function microsoft({ site, member }: Reader, account?: Account): string {
+  return `${site}/api/auth/microsoft?member=${member}${account ? `&account=${account.id}` : ''}`;
+}
+
+const button = (label: string, id: string, options: Partial<Button> = {}): Button => ({ type: 2, style: 2, label, custom_id: id, ...options });
+const link = (label: string, url: string): Button => ({ type: 2, style: 5, label, url });
+
+/** The message with the buttons, in the channel for everybody. */
+export function panel(site: string): BotMessage {
+  return say(
+    [
+      '**One Inbox**',
+      'Every promo code from all your Outlook mailboxes, in one place.',
+      '',
+      '**Add email** first. You sign in on Microsoft’s own page, once for each mailbox you have.',
+      '**Grab promo codes** gives you the new ones. Once you have seen them they move to **Past promos**.',
+      'The **website** shows everything at a glance.',
+      '',
+      'Only you can see what the buttons show you.',
+    ].join('\n'),
+    [
+      button('Grab promo codes', 'grab', { style: 1 }),
+      button('Past promos', 'past'),
+      button('My inbox', 'inbox'),
+      button('Add email', 'add'),
+      link('Website', `${site}/`),
+    ],
+  );
+}
+
+/** The way to Microsoft's page. Also what the other buttons answer when there is no mailbox yet. */
+export function addEmail(accounts: Account[], asked: boolean, to: Reader): BotMessage {
+  const names = accounts.slice(0, 10).map((account) => plain(nameOf(account), 40));
+  const more = accounts.length > names.length ? ` and ${accounts.length - names.length} more` : '';
+  const locked = accounts.filter((account) => account.status === 'reconnect').slice(0, 4);
+  return say(
+    [
+      asked ? '**Add your email**' : '**You haven’t added your email yet**',
+      [
+        '1. Press the button. The first time, your browser asks you to log in to Discord. That makes sure your mail only goes to you.',
+        '2. Sign in to your Outlook, Hotmail or Live account on Microsoft’s own page. Your password stays there.',
+        '3. Come back. This message tells you when it is connected.',
+      ].join('\n'),
+      ...(names.length ? [`Connected so far: ${names.join(', ')}${more}`] : []),
+    ].join('\n\n'),
+    [link('Sign in with Microsoft', microsoft(to))],
+    locked.map((account) => link(oneLine(`Sign in again: ${nameOf(account)}`, 80), microsoft(to, account))),
+  );
+}
+
+/** The same message, once it worked. */
+export function connected(email: string): BotMessage {
+  return say(
+    `**${plain(email, 80)} is connected**\n\nGrab promo codes shows what is in it. You can add as many mailboxes as you have.`,
+    [button('Grab promo codes', 'grab', { style: 1 }), button('My inbox', 'inbox'), button('Add another', 'add')],
+  );
+}
+
+/** What they haven't seen yet. `since` is when they pressed Grab: the page buttons carry it along. */
+export function newCodes(codes: Part<Offer>, since: number, anyPast: boolean, accounts: Account[], to: Reader): BotMessage {
+  const past = anyPast ? [button('Past promos', 'past')] : [];
+  if (!codes.total) {
+    const nothing = anyPast
+      ? '**No new promo codes.** The ones you have already seen are under Past promos.'
+      : '**No promo codes yet.** When a shop emails you one, grab again and it will be here.';
+    return say([nothing, ...notes(accounts, to)].join('\n\n'), past);
+  }
+  const lines = codes.items.map((offer) => {
+    const day = offer.expiresOn ? `last day ${dayName(offer.expiresOn)}, ` : '';
+    return `${about(offer)}\n${asCode(offer.code)} ${day}sent ${moment(offer.receivedAt, 'R')}`;
+  });
+  const title = codes.total === 1 ? '**1 new promo code**' : `**${codes.total} new promo codes**`;
+  return say([title + pageOf(codes), ...lines, ...notes(accounts, to)].join('\n\n'), [
+    ...turn(codes, (page) => `grab:${page}:${since}`, 'Previous', 'Next'),
+    ...past,
+  ]);
+}
+
+/** Everything they have seen before, and what had run out already: what it did and when it was sent. */
+export function pastCodes(codes: Part<Offer>, { site }: Reader): BotMessage {
+  if (!codes.total) return say('**Past promos**\n\nNothing here yet. Codes move here once you have seen them under Grab promo codes.');
+  const today = earliestToday();
+  const lines = codes.items.map((offer) => {
+    const over = offer.expiresOn !== null && offer.expiresOn < today;
+    const now = offer.status === 'used' ? ', used' : !offer.expiresOn ? '' : `, ${over ? 'ran out' : 'works until'} ${dayName(offer.expiresOn)}`;
+    return `${about(offer)}\n${asCode(offer.code)} sent ${moment(offer.receivedAt, 'D')}${now}`;
+  });
+  return say([`**Past promos**${pageOf(codes)}`, ...lines].join('\n\n'), [
+    ...turn(codes, (page) => `past:${page}`, 'Newer', 'Older'),
+    link('Open One Inbox', `${site}/#/promos/codes`),
+  ]);
+}
+
+/** Who wrote, about what, and when. Never what the email says: that stays off Discord. */
+export function inbox(emails: Part<MessageSummary>, more: boolean, accountId: string | null, accounts: Account[], to: Reader): BotMessage {
+  const { site } = to;
+  const lines = emails.items.map((email) => {
+    const mailbox = accounts.find((account) => account.id === email.accountId);
+    const where = accountId || accounts.length < 2 || !mailbox ? '' : ` to ${plain(nameOf(mailbox), 30)}`;
+    return `${email.isRead ? '' : '● '}**${plain(email.from.name, 40)}**${where}, ${moment(email.receivedAt, 'R')}
+${plain(email.subject, 100)} [Open](<${site}/#/inbox/${email.id}>)`;
+  });
+  const chosen = accounts.find((account) => account.id === accountId);
+  const title = `**${chosen ? plain(nameOf(chosen), 60) : 'Your inbox'}**${pageOf(emails)}`;
+  const last = emails.page === emails.pages - 1;
+  const which: Picker = {
+    type: 3,
+    custom_id: 'inbox:0:pick',
+    options: [
+      { label: 'All mailboxes', value: 'all', default: !accountId },
+      ...accounts.slice(0, MAILBOXES).map((account) => ({ label: oneLine(nameOf(account), 100), value: account.id, default: account.id === accountId })),
     ],
   };
+  return say(
+    [
+      title,
+      ...(lines.length ? lines : ['No emails here.']),
+      ...(last && more ? ['Older emails are on the site.'] : []),
+      ...(accounts.length > MAILBOXES ? ['Your other mailboxes are on the site.'] : []),
+      ...notes(accounts, to),
+    ].join('\n\n'),
+    accounts.length > 1 ? [which] : [],
+    [...turn(emails, (page) => `inbox:${page}:${accountId ?? 'all'}`, 'Newer', 'Older'), link('Open One Inbox', `${site}/`)],
+  );
 }
 
-const DAY = 86_400_000;
-
-/** 'ends today', 'ends tomorrow', 'ends Sunday', 'ends 14 January', or nothing. */
-function endsText(expiresOn: string | null, today: string): string {
-  if (!expiresOn) return '';
-  const end = new Date(`${expiresOn}T12:00:00Z`);
-  const left = Math.round((end.getTime() - new Date(`${today}T12:00:00Z`).getTime()) / DAY);
-  if (left < 0) return 'ended';
-  if (left === 0) return 'ends today';
-  if (left === 1) return 'ends tomorrow';
-  const style: Intl.DateTimeFormatOptions = left < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'long' };
-  return `ends ${new Intl.DateTimeFormat('en-GB', { ...style, timeZone: 'UTC' }).format(end)}`;
+/** What the channel sees when somebody shares a code. Without the link: those are often personal. */
+export function sharedCode(offer: Offer, discordId: string): BotMessage {
+  const day = offer.expiresOn ? `\nLast day: ${dayName(offer.expiresOn)}` : '';
+  return say(`${about(offer)}\n${asCode(offer.code)}${day}\nShared by <@${discordId}>`);
 }
 
-/** Turns off Discord's formatting in anything a stranger wrote, and defuses @mentions as a second guard. */
-function md(text: string): string {
-  return text.replace(/[\\*_~`|>#@:/\[\]()-]/g, '\\$&').replace(/\n+/g, ' ').slice(0, 300);
+/** What is in the way of a complete answer. */
+function notes(accounts: Account[], to: Reader): string[] {
+  const locked = accounts.filter((account) => account.status === 'reconnect');
+  const [first] = locked;
+  const again =
+    locked.length > 1
+      ? `Microsoft wants you to sign in again to ${locked.length} of your mailboxes. Press Add email to do that.`
+      : first && `Microsoft wants you to sign in to ${plain(nameOf(first), 40)} again: [Sign in](<${microsoft(to, first)}>)`;
+  return [
+    ...(accounts.some((account) => account.status === 'syncing') ? ['Your older emails are still being read. There may be more in a few minutes.'] : []),
+    ...(again ? [again] : []),
+  ];
 }
 
-/** Only ordinary web links, so a shop link can't become javascript: or anything odd. */
-function safeUrl(url: string): string {
-  return URL.canParse(url) && /^https?:$/.test(new URL(url).protocol) ? url : '';
+function turn(list: Part<unknown>, id: (page: number) => string, back: string, on: string): Button[] {
+  if (list.pages < 2) return [];
+  return [
+    button(back, id(list.page - 1), { disabled: list.page === 0 }),
+    button(on, id(list.page + 1), { disabled: list.page === list.pages - 1 }),
+  ];
+}
+
+const pageOf = (list: Part<unknown>) => (list.pages > 1 ? `, page ${list.page + 1} of ${list.pages}` : '');
+const nameOf = (account: Account) => account.nickname || account.email;
+const about = (offer: Offer) => `**${plain(offer.store, 40)}**: ${plain(offer.headline, 90)}`;
+
+/** Discord writes this out in the reader's own language and time zone. R: '2 hours ago'. D: '3 December 2026'. */
+const moment = (iso: string, style: 'R' | 'D') => `<t:${Math.floor(Date.parse(iso) / 1000)}:${style}>`;
+
+function dayName(day: string): string {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
+}
+
+/** Easy to pick out and to copy. Backslashes would show up in here, so nothing is escaped. */
+const asCode = (code: string) => `\`${oneLine(code.replaceAll('`', ''), 60)}\``;
+
+/** Words out of somebody's email, shown exactly as they were written: no formatting, links or pings.
+ *  `room` counts the backslashes too. */
+function plain(text: string, room: number): string {
+  let out = '';
+  for (const letter of oneLine(text, room)) {
+    const next = /[!-/:-@[-`{-~]/.test(letter) ? `\\${letter}` : letter;
+    if (out.length + next.length >= room) return `${out}…`;
+    out += next;
+  }
+  return out;
 }

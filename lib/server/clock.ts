@@ -1,5 +1,5 @@
-// Today's date where the server is, as YYYY-MM-DD. Good enough for "has this code expired" on the bot
-// side, where there is no browser to ask. The website passes the person's own date instead.
-export function today(now = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+/** Today's date where the day starts last. In Discord nobody tells us where they are, and a code must not
+ *  disappear while it still works for them. The website sends the person's own date instead. */
+export function earliestToday(now = Date.now()): string {
+  return new Date(now - 11 * 60 * 60_000).toISOString().slice(0, 10);
 }

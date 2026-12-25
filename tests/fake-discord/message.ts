@@ -19,10 +19,11 @@ export interface Component {
   options?: { label: string; value: string; description?: string; default?: boolean }[];
 }
 
-/** What is wrong with it, or null when Discord would take it. */
-export function checkMessage(message: Message): string | null {
+/** What is wrong with it, or null when Discord would take it. `flags`: the ones that may be set here. */
+export function checkMessage(message: Message, flags = 4): string | null {
   if (!message || typeof message !== 'object') return 'not a message';
   const { content = '', components = [], embeds = [] } = message;
+  if ((message.flags ?? 0) & ~flags) return `flags ${message.flags} can't be set here`;
   if (!content && !components.length && !embeds.length) return 'empty message';
   if ([...content].length > 2000) return 'content is longer than 2000';
   if (components.length > 5) return 'more than 5 rows';

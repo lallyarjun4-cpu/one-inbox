@@ -12,6 +12,7 @@ export async function clearOut(): Promise<Cleared> {
   // Everything of theirs goes with them: mailboxes and the keys to them, mail, codes, rules.
   const people = await db.query(`delete from one_inbox.users where seen_at < now() - interval '90 days' returning 1`);
   const sessions = await db.query('delete from one_inbox.sessions where expires_at < now() returning 1');
+  await db.query('delete from one_inbox.adding where until < now()');
   // Archived and deleted emails are kept a while for undo, and an archived one for as long as its code works.
   const emails = await db.query(
     `delete from one_inbox.messages m

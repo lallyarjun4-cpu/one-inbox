@@ -33,6 +33,13 @@ export function shortTime(iso: string, now = new Date()): string {
   return words(date, { day: 'numeric', month: 'short' });
 }
 
+/** Where no heading says the day: 14:02, Yesterday, Monday, 3 Dec. */
+export function dayOrTime(iso: string, now = new Date()): string {
+  const ago = daysBetween(new Date(iso), now);
+  if (ago <= 0) return shortTime(iso, now);
+  return ago < 7 ? dayHeading(iso, now) : words(new Date(iso), { day: 'numeric', month: 'short' });
+}
+
 export function fullTime(iso: string): string {
   return words(new Date(iso), { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }

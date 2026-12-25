@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 
 export type Route =
+  | { page: 'overview'; messageId: null }
   | { page: 'inbox'; messageId: string | null }
   | { page: 'promos'; tab: 'codes' | 'emails'; messageId: string | null }
   | { page: 'accounts'; messageId: null };
@@ -18,11 +19,13 @@ export function parseRoute(hash: string): Route {
   const [page, second, third] = parts;
   if (page === 'promos') return { page, tab: second === 'emails' ? 'emails' : 'codes', messageId: third || null };
   if (page === 'accounts') return { page, messageId: null };
-  return { page: 'inbox', messageId: second || null };
+  if (page === 'inbox') return { page, messageId: second || null };
+  return { page: 'overview', messageId: null };
 }
 
 export function hrefFor(route: Route): string {
   const message = route.messageId ? `/${encodeURIComponent(route.messageId)}` : '';
+  if (route.page === 'overview') return '#/';
   if (route.page === 'promos') return `#/promos/${route.tab}${message}`;
   return `#/${route.page}${message}`;
 }
@@ -32,7 +35,7 @@ export function listOf(route: Route): Route {
   return { ...route, messageId: null } as Route;
 }
 
-const START: Route = { page: 'inbox', messageId: null };
+const START: Route = { page: 'overview', messageId: null };
 let current: Route = START;
 let started = false;
 const listeners = new Set<() => void>();

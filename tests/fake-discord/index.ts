@@ -21,6 +21,14 @@ export interface Interaction {
   body: string;
 }
 
+/** A message on the screen. It changes when the bot changes it. */
+export interface Shown {
+  id: string;
+  message: Message;
+  onlyFor: FakePerson | null; // null: everybody in the channel sees it
+  thinking: boolean; // "One Inbox is thinking..."
+}
+
 export interface FakeDiscord {
   origin: string;
   appId: string;
@@ -39,13 +47,16 @@ export interface FakeDiscord {
   approve(authorizeUrl: string, personId: string): Promise<string>;
   cancel(authorizeUrl: string): Promise<string>;
 
-  /** What Discord sends when somebody types a command, presses a button or picks from a list. Signed. */
-  command(person: FakePerson, name: string, where?: { channelId?: string; serverId?: string; canPost?: boolean }): Interaction;
-  press(person: FakePerson, customId: string, values?: string[]): Interaction;
+  /** What Discord sends when somebody types a command. Signed. */
+  command(person: FakePerson, name: string, where?: Where): Interaction;
+  /** What Discord sends when somebody presses a button, or picks from a list, on a message they can see. */
+  press(person: FakePerson, on: Shown, label: string, where?: Where): Interaction;
+  /** Shows what the site answered the way Discord would, or throws when Discord would refuse it. */
+  show(interaction: Interaction, answer: unknown): Shown;
   /** Signs any payload, or signs it wrongly. */
   signed(payload: unknown, options?: { wrong?: boolean; at?: number }): Interaction;
 
-  posts: { channelId: string; message: Message }[]; // what the bot posted
+  channel: Shown[]; // everything there is to see, oldest first
   commands: { name: string; description: string; default_member_permissions?: string | null }[];
   endpoint: string | null; // where button presses are sent
   canPost: boolean; // false: the bot may not write in the channel
@@ -54,6 +65,13 @@ export interface FakeDiscord {
   fail(options: { times: number; status: number; path?: RegExp }): void;
   close(): Promise<void>;
 }
+
+interface Where {
+  channelId?: string;
+  serverId?: string;
+}
+
+const ONLY_FOR_THEM = 64;
 
 interface Options {
   redirectUris?: string[];
@@ -73,6 +91,7 @@ export async function startFakeDiscord(options: Options = {}): Promise<FakeDisco
   const people = new Map<string, FakePerson>();
   const codes = new Map<string, { personId: string; challenge: string | null; redirectUri: string; until: number }>();
   const tokens = new Map<string, string>(); // access token to person
+  const asked = new Map<string, { person: FakePerson; on: Shown | null; shown: Shown | null; at: number }>(); // by interaction token
   let failures: { times: number; status: number; path?: RegExp } | null = null;
 
   const addPerson: FakeDiscord['addPerson'] = ({ username, name = null, member = true }) => {
@@ -93,28 +112,70 @@ export async function startFakeDiscord(options: Options = {}): Promise<FakeDisco
     approve: (url, personId) => follow(url, personId),
     cancel: (url) => follow(url, 'cancel'),
     command: (person, name, where = {}) =>
-      fake.signed({ ...common(person, where), type: 2, data: { id: snowflake(), name, type: 1, guild_id: where.serverId ?? fake.serverId } }),
-    press: (person, customId, values) =>
-      fake.signed({
-        ...common(person, {}), type: 3,
-        data: { custom_id: customId, component_type: values ? 3 : 2, ...(values ? { values } : {}) },
-        message: { id: snowflake(), channel_id: fake.channelId, content: '' },
-      }),
+      fake.signed({ ...common(person, null, where), type: 2, data: { id: snowflake(), name, type: 1, guild_id: where.serverId ?? fake.serverId } }),
+    press(person, on, label, where = {}) {
+      if (on.onlyFor && on.onlyFor !== person) throw new Error(`${person.username} can't see that message`);
+      const parts = (on.message.components ?? []).flatMap((row) => row.components);
+      const list = parts.find((part) => part.options?.some((option) => option.label === label));
+      const button = parts.find((part) => part.type === 2 && part.label === label);
+      if (button?.url) throw new Error(`${label} is a link to ${button.url}`);
+      if (button?.disabled || !(button ?? list)) throw new Error(`There is no ${label} to press`);
+      const values = list?.options!.filter((option) => option.label === label).map((option) => option.value);
+      return fake.signed({
+        ...common(person, on, where), type: 3,
+        data: button ? { custom_id: button.custom_id, component_type: 2 } : { custom_id: list!.custom_id, component_type: 3, values },
+        message: { id: on.id, channel_id: fake.channelId, ...on.message, flags: on.onlyFor ? ONLY_FOR_THEM : 0 },
+      });
+    },
+    show(interaction, answer) {
+      const { token } = JSON.parse(interaction.body) as { token: string };
+      const { type, data = {} } = answer as { type: number; data?: Message };
+      const one = asked.get(token);
+      const refuse = (why: string): never => {
+        throw new Error(`Discord would refuse this answer: ${why}`);
+      };
+      if (!one || one.shown) return refuse('nothing was asked, or it was answered already');
+      const onlyFor = (data.flags ?? 0) & ONLY_FOR_THEM ? one.person : null;
+      if (type === 4 || type === 7) {
+        const problem = checkMessage(data, 4 | ONLY_FOR_THEM);
+        if (problem) refuse(problem);
+      }
+      if (type === 4) one.shown = add(data, onlyFor);
+      else if (type === 5) {
+        if ((data.flags ?? 0) & ~ONLY_FOR_THEM) refuse('only EPHEMERAL can be set while thinking');
+        one.shown = { ...add({}, onlyFor), thinking: true };
+        fake.channel[fake.channel.length - 1] = one.shown;
+      } else if (type === 6 || type === 7) {
+        // This changes the message the button is on, for everybody who can see it.
+        if (!one.on) return refuse('there is no message to change');
+        one.shown = one.on;
+        if (type === 7) one.on.message = { ...one.on.message, ...data };
+      } else refuse(`unknown type ${type}`);
+      return one.shown!;
+    },
     signed(payload, { wrong = false, at = Date.now() } = {}) {
       const body = JSON.stringify(payload);
       const timestamp = String(Math.floor(at / 1000));
       const signature = sign(null, Buffer.from(timestamp + body + (wrong ? '!' : '')), keys.privateKey).toString('hex');
       return { body, headers: { 'content-type': 'application/json', 'x-signature-ed25519': signature, 'x-signature-timestamp': timestamp } };
     },
-    posts: [], commands: [], endpoint: null, canPost: true, requests: [],
+    channel: [], commands: [], endpoint: null, canPost: true, requests: [],
     fail: (next) => void (failures = { ...next }),
     close: () => new Promise((resolve) => (server.close(() => resolve()), server.closeAllConnections())),
   };
 
-  function common(person: FakePerson, where: { channelId?: string; serverId?: string; canPost?: boolean }) {
-    const permissions = where.canPost === false ? 0n : (1n << 10n) | (1n << 11n);
+  function add(message: Message, onlyFor: FakePerson | null): Shown {
+    const shown = { id: snowflake(), message, onlyFor, thinking: false };
+    fake.channel.push(shown);
+    return shown;
+  }
+
+  function common(person: FakePerson, on: Shown | null, where: Where) {
+    const permissions = fake.canPost ? (1n << 10n) | (1n << 11n) : 0n;
+    const token = random(60);
+    asked.set(token, { person, on, shown: null, at: Date.now() });
     return {
-      id: snowflake(), application_id: appId, version: 1, token: random(60), locale: 'en-GB', context: 0,
+      id: snowflake(), application_id: appId, version: 1, token, locale: 'en-GB', context: 0,
       guild_id: where.serverId ?? fake.serverId, channel_id: where.channelId ?? fake.channelId,
       app_permissions: String(permissions),
       member: { user: userOf(person), permissions: person === fake.owner ? '32' : '0' },
@@ -236,8 +297,17 @@ export async function startFakeDiscord(options: Options = {}): Promise<FakeDisco
       if (!fake.canPost) return refusal(403, 50001, 'Missing Access');
       const problem = checkMessage(body);
       if (problem) return refusal(400, 50035, `Invalid Form Body: ${problem}`);
-      fake.posts.push({ channelId: parts[1]!, message: body });
-      return [200, { id: snowflake(), channel_id: parts[1], content: body.content ?? '' }];
+      const { id } = add(body, null);
+      return [200, { id, channel_id: parts[1], content: body.content ?? '' }];
+    }
+    if (parts[0] === 'webhooks' && parts[1] === appId && parts[3] === 'messages' && parts[4] === '@original' && method === 'PATCH') {
+      const one = asked.get(parts[2]!);
+      if (!one || one.at < Date.now() - 15 * 60_000) return refusal(401, 50027, 'Invalid Webhook Token');
+      if (!one.shown) return refusal(404, 10015, 'Unknown Webhook');
+      const problem = checkMessage({ ...one.shown.message, ...body, flags: body.flags });
+      if (problem) return refusal(400, 50035, `Invalid Form Body: ${problem}`);
+      Object.assign(one.shown, { message: { ...one.shown.message, ...body }, thinking: false });
+      return [200, { id: one.shown.id, content: one.shown.message.content ?? '' }];
     }
     return refusal(404, 0, '404: Not Found');
   }

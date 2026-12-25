@@ -19,10 +19,40 @@ interface MessageRowProps {
   onOpen(id: string): void;
 }
 
+/** What a row says: who, when, about what, and how it starts. */
+export function RowText({ message, account, showBox, when }: Pick<MessageRowProps, 'message' | 'account' | 'showBox'> & { when: string }) {
+  const { from, subject, preview, codes, deal, isRead, box } = message;
+  return (
+    <>
+      <span className="row-line">
+        <span className="row-from">
+          {!isRead && <span className="visually-hidden">Unread. </span>}
+          {from.name}
+        </span>
+        {message.hasAttachments && <Icon name="attachment" size={15} />}
+        <time dateTime={message.receivedAt}>{when}</time>
+      </span>
+      <span className="row-subject">{subject}</span>
+      <span className="row-line">
+        <span className="row-preview">
+          {codes[0] && (
+            <>
+              <span className="code-chip">{codes[0]}</span>{' '}
+            </>
+          )}
+          {box === 'promos' && deal ? deal : preview}
+        </span>
+        {showBox && box === 'promos' && <span className="row-mailbox">Promos</span>}
+        {account && <span className="row-mailbox">{mailboxName(account)}</span>}
+      </span>
+    </>
+  );
+}
+
 export const MessageRow = memo(function MessageRow({ message, account, color, showBox, route, open, picked, onToggle, onOpen }: MessageRowProps) {
   const store = useStore();
   const row = useRef<HTMLLIElement>(null);
-  const { id, from, subject, preview, codes, deal, isRead, box } = message;
+  const { id, from, subject, isRead, box } = message;
   const move = box === 'promos' ? 'to-inbox' : 'to-promos';
 
   useSwipe(row, picked === null, {
@@ -54,27 +84,7 @@ export const MessageRow = memo(function MessageRow({ message, account, color, sh
           else onToggle(id, event.shiftKey);
         }}
       >
-        <span className="row-line">
-          <span className="row-from">
-            {!isRead && <span className="visually-hidden">Unread. </span>}
-            {from.name}
-          </span>
-          {message.hasAttachments && <Icon name="attachment" size={15} />}
-          <time dateTime={message.receivedAt}>{shortTime(message.receivedAt)}</time>
-        </span>
-        <span className="row-subject">{subject}</span>
-        <span className="row-line">
-          <span className="row-preview">
-            {codes[0] && (
-              <>
-                <span className="code-chip">{codes[0]}</span>{' '}
-              </>
-            )}
-            {box === 'promos' && deal ? deal : preview}
-          </span>
-          {showBox && box === 'promos' && <span className="row-mailbox">Promos</span>}
-          {account && <span className="row-mailbox">{mailboxName(account)}</span>}
-        </span>
+        <RowText message={message} account={account} showBox={showBox} when={shortTime(message.receivedAt)} />
       </a>
       <button type="button" className="row-pick" aria-pressed={picked ?? false} aria-label={`Select “${subject}” from ${from.name}`} onClick={(event) => onToggle(id, event.shiftKey)}>
         <Stamp color={color} name={from.name} />

@@ -46,7 +46,7 @@ only the server's own connection can read them. The app creates and updates its 
 first time it runs, under an advisory lock, so there is no SQL to paste.
 
 Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`,
-`shares`.
+`shares`, `codes_seen`, `adding`.
 
 - `site` has one row: the Discord app, the server whose members can log in, and the channel codes are
   shared in.
@@ -58,6 +58,7 @@ Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_mar
   which box, and what the promo finder found. Bodies are fetched from Outlook when an email is opened.
 - `code_marks` remembers "used" and "remove" per person, store and code, so a rescan or the same code
   in a new email does not bring it back.
+- `codes_seen` remembers which codes somebody has been shown in Discord.
 - Somebody who has not opened the site or used the bot for 90 days (`users.seen_at`) is deleted by the
   daily check, with everything about them. Their mail in Outlook is untouched.
 
@@ -72,7 +73,9 @@ Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_mar
 | `session.ts` | `requirePerson(request): Promise<string>`: the id of the signed-in person, or a `signed-out` problem |
 | `discord.ts` | `discord(method, path, options)`: calls to Discord. `site()`: the `site` row. `isMember(discordId)` |
 | `login.ts` | Logging in with Discord |
-| `bot.ts`, `panel.ts`, `share.ts` | What the bot answers, what it posts, sharing a code in the channel |
+| `bot.ts`, `panel.ts` | What the bot does with a press, and the words and buttons it answers with |
+| `grab.ts` | Which codes are new to somebody in Discord, and which are past |
+| `share.ts` | Posting one code in the channel |
 | `microsoft.ts` | Microsoft's sign-in pages: addresses, codes, refresh tokens |
 | `tokens.ts` | `accessToken(accountId, refused?): Promise<string>`: one that works now. Pass the one Outlook just refused to get a new one. A mailbox that must sign in again is marked, and a `reconnect` problem thrown |
 | `accounts.ts` | `listAccounts(userId): Promise<Account[]>`, `ownAccount(userId, accountId)`: the row, or `not-found` |
@@ -136,15 +139,32 @@ and the answer has to be back within three seconds.
 - The site sets the app up by itself (`POST /api/discord/connect`, from the setup page): it registers
   `/setup` and its own address with Discord.
 - `/setup`, typed by the owner of the Discord app in the channel where people should log in, makes that
-  the server and the channel, and posts the panel there: what this is, **Log in** (a link to the site),
-  **My codes** and **My inbox**.
-- **My codes** and **My inbox** answer only to the person who pressed (ephemeral messages): their codes,
-  their newest emails (sender, subject, time), which mailbox, the next and previous ten, and a link that
-  opens the email on the site. Email bodies are never sent to Discord. Somebody who hasn't logged in yet
-  gets the link to do so.
-- **Sharing a code** (`POST /api/offers/:id/share`) is always somebody's own choice, one code at a time.
-  The bot posts the store, the code, what it is for and its last day in the channel. Never the link in
-  the email: those are often personal.
+  the server and the channel, and posts the panel there: what this is, and five buttons.
+- **Grab promo codes** gives every code they haven't seen yet: the store, what it does, the code, its last
+  day and when it was sent. Seven on a page. What has been on the screen counts as seen and moves to Past
+  promos; pages nobody looked at stay new. Pressed again it gives only what is new since, or says that
+  there is nothing. The same code in a newer email is not new, unless it had run out before.
+- **Past promos** has the codes they have seen and the ones that had run out before anybody grabbed them:
+  what they did, when they were sent, and whether they still work.
+- **My inbox** has the newest emails: sender, subject, time, which mailbox, and a link that opens the email
+  on the site. What an email says is never sent to Discord.
+- **Add email** connects a mailbox without a visit to the site first. The answer has a link to
+  `/api/auth/microsoft?member=<their Discord id>`. A browser that isn't logged in as that person goes to
+  Discord's login first, comes back as them or not at all (`somebody-else`), and carries on to Microsoft's
+  page. So a link that is passed on can't put anybody's mail in the wrong inbox. Once the mailbox is
+  connected, the same message in Discord says so: `adding` keeps what is needed for that, sealed, for 14
+  minutes. Mailboxes that need signing in to again have a link of their own.
+- **Website** is a link to the site.
+- Everybody can see the panel, so it never changes. An answer is always a message that only the person who
+  pressed can see (ephemeral), and only such a message may be changed by a later press (`reply` in
+  `bot.ts`).
+- Grab and My inbox check the mailboxes first when that was more than half a minute ago: nobody may have the
+  site open. When that takes long, Discord shows "thinking" and the answer follows.
+- A press counts only in the server that was set up. Discord says who pressed, so nobody has to log in for
+  the bot. Without a mailbox, every button answers with the way to add one.
+- **Sharing a code** (`POST /api/offers/:id/share`) is always somebody's own choice, one code at a time, ten
+  a day at most. The bot posts the store, the code, what it is for, its last day and who shared it in the
+  channel. Never the link in the email: those are often personal.
 - Nothing from an email may ping anybody or format the message (`allowed_mentions: { parse: [] }`,
   markdown escaped).
 

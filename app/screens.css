@@ -21,7 +21,7 @@
   z-index: 20;
   inset: auto 0 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   height: calc(var(--bar) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
   border-top: 1px solid var(--line);
@@ -119,6 +119,18 @@
 
 .pane .notice {
   margin: 0 var(--side) 12px;
+}
+
+.pane > .notice:first-child {
+  margin-top: calc(12px + var(--safe-top));
+}
+
+.news p {
+  flex-basis: 100%;
+}
+
+.news .link-button {
+  min-height: 32px;
 }
 
 .filters {
@@ -259,6 +271,93 @@
   font-weight: 600;
   line-height: 36px;
   box-shadow: var(--shadow);
+}
+
+/* The overview */
+
+.overview-now {
+  flex: 1 1 260px;
+  padding: 0 10px 6px 0;
+  color: var(--ink-2);
+  font-size: 1.125rem;
+  line-height: 1.4;
+}
+
+.overview-now a {
+  color: var(--ink);
+  font-weight: 650;
+  text-decoration-color: var(--ink-3);
+  text-decoration-thickness: 1px;
+}
+
+.overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 0 var(--side);
+}
+
+.overview-head h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+
+.overview-head a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/* On a phone the coupons lie next to each other, and the next one peeks in. */
+.overview-codes .coupons {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: min(84%, 330px);
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scroll-padding: 0 var(--side);
+  scrollbar-width: none;
+}
+
+.overview-codes .coupon {
+  scroll-snap-align: start;
+}
+
+.overview-emails .row-pick {
+  pointer-events: none;
+}
+
+.overview-mailboxes li button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 11px var(--side);
+}
+
+.overview-mailboxes li .icon {
+  color: var(--ink-3);
+}
+
+.overview-mailboxes .mailbox-text span {
+  display: block;
+}
+
+.overview-mailboxes .mailbox-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-mailboxes > .button {
+  margin: 12px var(--side) 24px;
 }
 
 /* Emails in a list */
@@ -1376,6 +1475,16 @@
     max-width: 700px;
   }
 
+  .overview {
+    max-width: 1240px;
+  }
+
+  .overview-codes .coupons {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+    grid-auto-flow: row;
+    overflow: visible;
+  }
+
   .accounts .button.wide {
     width: auto;
   }
@@ -1544,6 +1653,17 @@
     display: block;
   }
 
+  .overview-parts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 356px;
+    grid-template-rows: auto 1fr;
+  }
+
+  .overview-mailboxes {
+    --side: 20px;
+    grid-area: 1 / 2 / span 2;
+  }
+
   .side .sync-line {
     display: flex;
     justify-content: space-between;
@@ -1658,6 +1778,7 @@
   }
 
   .side-link:hover,
+  .overview-mailboxes li button:hover,
   .choices button:hover,
   .action:hover,
   .filter:hover {

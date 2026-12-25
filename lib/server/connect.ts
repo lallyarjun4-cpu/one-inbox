@@ -3,10 +3,14 @@
 // somewhere else or a list of accounts.
 
 import { setTimeout as pause } from 'node:timers/promises';
+import { after } from 'next/server';
 import type { SignInProblem } from '../types.ts';
 import { connectMailbox, ownAccount, type Mailbox } from './accounts.ts';
+import { tellDiscord } from './bot.ts';
+import { db } from './db.ts';
 import { env } from './env.ts';
 import { Problem } from './http.ts';
+import { discordPage } from './login.ts';
 import { MicrosoftRefusal, readIdToken, refusal, signInPage, swapCode, type Identity, type Reason } from './microsoft.ts';
 import { currentPerson, requirePerson } from './session.ts';
 import { settingProblem } from './settings.ts';
@@ -29,13 +33,21 @@ export function leaveForMicrosoft(request: Request): Promise<Response> {
     if (settingProblem('MICROSOFT_CLIENT_ID') || settingProblem('MICROSOFT_CLIENT_SECRET') || settingProblem('APP_SECRET')) {
       throw new Stopped('setup', 'a setting for connecting mailboxes is missing or wrong');
     }
+    const { search, searchParams } = new URL(request.url);
     const person = await requirePerson(request).catch(orElse('signed-out', null));
+    // "Add email" in Discord leads here with who pressed it. The mailbox has to end up with that person, so
+    // they log in first when this browser belongs to nobody yet, or to somebody else. What the address says
+    // is only compared, never believed: whoever is sent this link by another person can't get past Discord.
+    const member = /^\d{5,25}$/.exec(searchParams.get('member') ?? '')?.[0];
+    if (member && !(person && (await isThem(person, member)))) {
+      return discordPage(request, cookies, { member, next: `/api/auth/microsoft${search}` }).catch(atDiscord);
+    }
     if (!person) throw new Stopped('expired', 'nobody is logged in');
     // Signing in again to a mailbox that isn't theirs, or not any more: the front page shows what they have.
-    const asked = new URL(request.url).searchParams.get('account');
+    const asked = searchParams.get('account');
     const account = asked ? await ownAccount(person, asked).catch(orElse('not-found', null)) : null;
     if (asked && !account) return '/';
-    const trip = startTrip(request, 'microsoft', cookies, person);
+    const trip = startTrip(request, 'microsoft', cookies, { person, member });
     return signInPage({ ...trip, redirectUri: redirectUri(request, 'microsoft'), mailbox: account?.email });
   });
 }
@@ -56,11 +68,21 @@ export function backFromMicrosoft(request: Request): Promise<Response> {
       const mailbox = await lookInside(tokens.access, identity);
       const id = await connectMailbox(person, mailbox, { access: tokens.access, refresh: tokens.refresh, until: tokens.until });
       if (!id) throw new Stopped('taken', 'connected to somebody else');
-      return `/?added=${id}`;
+      after(() => tellDiscord(person, mailbox.email));
+      return `/?added=${id}${trip.member ? '&from=discord' : ''}`;
     } catch (error) {
       throw error instanceof MicrosoftRefusal ? new Stopped(PROBLEMS[error.reason], error.message) : error;
     }
   });
+}
+
+async function isThem(person: string, member: string): Promise<boolean> {
+  const rows = await db.query('select 1 from one_inbox.users where id = $1 and discord_id = $2', [person, member]);
+  return rows.length > 0;
+}
+
+function atDiscord(error: unknown): never {
+  throw error instanceof Stopped ? error : new Stopped('discord', `the login could not start: ${error instanceof Error ? error.name : 'unknown'}`);
 }
 
 function orElse<T>(code: Problem['code'], value: T) {

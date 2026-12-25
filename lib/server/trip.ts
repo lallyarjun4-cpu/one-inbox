@@ -13,6 +13,8 @@ interface Trip {
   nonce: string; // comes back inside Microsoft's ID token
   verifier: string; // proves that whoever swaps the code is who asked for it (PKCE)
   person: string | null; // who left, when they were logged in
+  member: string | null; // who pressed "Add email" in Discord, when that is where it started
+  next: string | null; // where they go on to, when that isn't the front page. Never taken from the address
   until: number;
 }
 
@@ -59,8 +61,17 @@ export function redirectUri(request: Request, where: Where): string {
   return `${siteOrigin(request)}/api/auth/${where}/callback`;
 }
 
-export function startTrip(request: Request, where: Where, cookies: string[], person: string | null = null) {
-  const trip: Trip = { state: randomToken(), nonce: randomToken(), verifier: randomToken(), person, until: Date.now() + SECONDS * 1000 };
+export function startTrip(request: Request, where: Where, cookies: string[], about: Partial<Pick<Trip, 'person' | 'member' | 'next'>> = {}) {
+  const trip: Trip = {
+    state: randomToken(),
+    nonce: randomToken(),
+    verifier: randomToken(),
+    person: null,
+    member: null,
+    next: null,
+    ...about,
+    until: Date.now() + SECONDS * 1000,
+  };
   const old = cookieNames(request, start(where)).slice(0, 1 - MOST);
   cookies.push(...old.map((name) => writeCookie(request, name, '', 0)));
   cookies.push(writeCookie(request, cookieName(where, trip.state), seal(JSON.stringify(trip), purpose(where)), SECONDS));

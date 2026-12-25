@@ -13,6 +13,9 @@ const headers = [
 
 const config: NextConfig = {
   poweredByHeader: false,
+  // Or every start writes an AGENTS.md.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   serverExternalPackages: ['pg', '@electric-sql/pglite'],
   async headers() {
     return [

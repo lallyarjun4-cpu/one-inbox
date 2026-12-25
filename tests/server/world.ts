@@ -11,14 +11,30 @@
 // To run against real Postgres: TEST_DATABASE_URL=postgres://... npx vitest run tests/server --no-file-parallelism
 
 /// <reference types="vite/client" />
-import { startFakeDiscord, type FakeDiscord, type FakePerson, type Interaction } from '../fake-discord/index.ts';
-import { checkMessage, type Message } from '../fake-discord/message.ts';
+import { vi } from 'vitest';
+import { startFakeDiscord, type FakeDiscord, type FakePerson, type Interaction, type Shown } from '../fake-discord/index.ts';
 import { startFakeMicrosoft } from '../fake-microsoft/index.ts';
 import type { FakeMailbox, FakeMicrosoft } from '../fake-microsoft/types.ts';
 import { hash } from '../../lib/server/crypto.ts';
 import { closeDatabase, db } from '../../lib/server/db.ts';
 
 export const SITE = 'http://localhost:3000';
+
+// Next runs `after` once the answer has gone. Outside Next there is no such moment, so it is kept for `ask`.
+const waiting: (() => unknown)[] = [];
+let running: Promise<unknown>[] = [];
+vi.doMock('next/server', () => ({
+  after: (work: unknown) => void waiting.push(typeof work === 'function' ? (work as () => unknown) : () => work),
+}));
+
+function startLater(): void {
+  for (const work of waiting.splice(0)) running.push(Promise.resolve().then(work));
+}
+
+async function settled(): Promise<void> {
+  startLater();
+  while (running.length) await Promise.all(running.splice(0));
+}
 
 export interface World {
   microsoft: FakeMicrosoft;
@@ -27,9 +43,13 @@ export interface World {
   browser(): Browser;
   /** The browser of somebody in the Discord server who has just logged in. */
   member(username: string): Promise<Browser>;
-  /** Sends the site what Discord sends when somebody presses something, and checks that Discord would
-   *  accept the answer: world.press(world.discord.press(person, 'codes')). */
-  press(interaction: Interaction): Promise<{ type: number; data: Message; onlyForThem: boolean }>;
+  /** Passes on to the site what somebody typed or pressed, and answers with the message they see then:
+   *  world.ask(world.discord.press(sam, panel, 'My inbox')). */
+  ask(interaction: Interaction): Promise<Shown>;
+  /** The message with the buttons, put in the channel by the owner typing /setup. */
+  panel(): Promise<Shown>;
+  /** Waits for what the site goes on doing after it has answered. */
+  settled(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -66,6 +86,16 @@ export async function startWorld(mailboxes: FakeMailbox[] = [], settings: Record
     [hash(discord.botToken), discord.appId, discord.publicKey, [discord.owner.id], discord.serverId, discord.serverName, discord.channelId],
   );
 
+  async function ask(interaction: Interaction): Promise<Shown> {
+    const start = performance.now();
+    const response = await new Browser(microsoft, discord).send('POST', '/api/discord', { headers: { origin: '', ...interaction.headers }, body: interaction.body });
+    if (performance.now() - start > 3_000) throw new Error('Discord gave up: the answer took more than three seconds');
+    if (response.status !== 200) throw new Error(`Discord got a ${response.status}: ${await response.text()}`);
+    const shown = discord.show(interaction, await response.json());
+    startLater(); // only now: what comes after an answer comes after Discord has it
+    return shown;
+  }
+
   return {
     microsoft,
     discord,
@@ -76,15 +106,14 @@ export async function startWorld(mailboxes: FakeMailbox[] = [], settings: Record
       if (end.search) throw new Error(`Logging in ended at ${end}`);
       return browser;
     },
-    async press({ headers, body }) {
-      const response = await new Browser(microsoft, discord).send('POST', '/api/discord', { headers: { origin: '', ...headers }, body });
-      if (response.status !== 200) throw new Error(`Discord got a ${response.status}: ${await response.text()}`);
-      const { type, data = {} } = (await response.json()) as { type: number; data?: Message };
-      const problem = type === 4 || type === 7 ? checkMessage(data) : null;
-      if (problem) throw new Error(`Discord would refuse this answer: ${problem}`);
-      return { type, data, onlyForThem: ((data.flags ?? 0) & 64) !== 0 };
+    ask,
+    async panel() {
+      await ask(discord.command(discord.owner, 'setup'));
+      return discord.channel.findLast((shown) => !shown.onlyFor)!;
     },
+    settled,
     async close() {
+      await settled();
       await closeDatabase();
       await microsoft.close();
       await discord.close();
@@ -129,6 +158,18 @@ export class Browser {
   async addMailbox(email: string, accountId?: string): Promise<URL> {
     const start = await this.send('GET', `/api/auth/microsoft${accountId ? `?account=${accountId}` : ''}`);
     return this.#follow(await this.#microsoft.pick(start.headers.get('location') ?? '', email));
+  }
+
+  /** Opens a link the way a browser does: on and on, until it is on a page. That is one of this site, or
+   *  one at Discord or Microsoft. */
+  async open(address: string): Promise<URL> {
+    let at = new URL(address, SITE);
+    for (let steps = 0; at.origin === SITE && at.pathname.startsWith('/api/'); steps++) {
+      if (steps > 10) throw new Error(`Going round in circles at ${at}`);
+      const { headers } = await this.send('GET', at.pathname + at.search);
+      at = new URL(headers.get('location') ?? 'nowhere:', SITE);
+    }
+    return at;
   }
 
   async #follow(address: string): Promise<URL> {

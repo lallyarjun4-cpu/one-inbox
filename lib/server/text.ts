@@ -12,6 +12,18 @@ export function shorten(text: string, length: number): string {
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+// Control characters, and the ones that make the text after them run backwards.
+const UNWANTED = /[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+// Shops pad the start of an email with characters nobody can see, to hide the rest of it in a list.
+// One on its own can be part of an emoji or a word, so only two or more in a row go.
+const GAPS = /[\s\u00AD\u034F\u115F\u1160\u180E\u200B-\u200F\u2060-\u2064\u2800\u3164\uFFFC]{2,}|\s/g;
+
+/** What somebody would read, on one line. */
+export function oneLine(text: string, length: number): string {
+  const start = storable(text.slice(0, length * 10));
+  return shorten(start.replace(UNWANTED, '').replace(GAPS, ' ').trim(), length);
+}
+
 /** What to look for, in lower case. Every word has to be found, so a few are plenty. */
 export function searchWords(q: string | undefined): string[] {
   const words = storable(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);

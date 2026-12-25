@@ -58,14 +58,15 @@ export function listKey(query: ListQuery): string {
 
 export class Store {
   readonly api: Api;
-  /** Set by the list on the screen: false while the person is reading further down. */
-  atTop = true;
+  /** The list of emails on the screen, set by the list itself. */
+  showing: ListQuery | null = null;
 
   #state: State = {
     me: null, problem: null, messages: {}, lists: {}, details: {}, detailProblems: {},
     offers: { active: null, past: null, problem: null },
     checking: false, checkedAt: null, offline: false, toasts: [],
   };
+  #atTop = true;
   readonly #listeners = new Set<() => void>();
   readonly #watched = new Map<string, number>(); // lists on the screen right now
   readonly #stale = new Set<string>(); // lists to read again the next time they are shown
@@ -219,7 +220,7 @@ export class Store {
           : (now.ids ?? []).filter((id) => !inPage.has(id) && this.#fits(query, id) && isOlder(this.#state.messages[id]!, oldest));
       const known = new Set(now.ids);
       const first = got.findIndex((id) => known.has(id));
-      const arrived = this.atTop ? [] : got.slice(0, first === -1 ? 0 : first);
+      const arrived = this.#atTop ? [] : got.slice(0, first === -1 ? 0 : first);
       const held = new Set(arrived);
       this.#setList(key, {
         ...now,
@@ -232,6 +233,19 @@ export class Store {
     } catch (error) {
       this.#signedOut(error); // anything else: what is on the screen stays, and the next check tries again
     }
+  }
+
+  /** Call while scrolling. New emails are held back until the person is at the top again. */
+  scrolled(atTop: boolean): void {
+    if (atTop && !this.#atTop && this.showing) this.showArrived(this.showing);
+    this.#atTop = atTop;
+  }
+
+  /** The email below this one in the list on the screen, or the one above when it is the last. */
+  neighbour(id: string): string | null {
+    const ids = (this.showing && this.#state.lists[listKey(this.showing)]?.ids) || [];
+    const at = ids.indexOf(id);
+    return at === -1 ? null : (ids[at + 1] ?? ids[at - 1] ?? null);
   }
 
   /** Shows the new emails that were held back. */

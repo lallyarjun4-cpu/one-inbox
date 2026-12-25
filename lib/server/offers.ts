@@ -1,6 +1,7 @@
 // Promo codes. One line per store and code, however many emails and mailboxes it came in.
 
 import type { Offer, OfferQuery, OfferStatus } from '../types.ts';
+import { ownAccount } from './accounts.ts';
 import { db } from './db.ts';
 import { Problem } from './http.ts';
 import { searchWords } from './text.ts';
@@ -27,16 +28,19 @@ const CODES = `
       coalesce(n.expires_on, case
         when s.known_last_day >= (s.received_at at time zone 'UTC')::date then s.known_last_day
       end) as expires_on,
-      coalesce(k.status, 'active') as status
+      coalesce(k.status, 'active') as status,
+      h.shared_at is not null as shared
     from sent s
     join one_inbox.offers n on n.message_id = s.message_id and n.code_key = s.code_key
     join one_inbox.messages m on m.id = s.message_id
     left join one_inbox.code_marks k
       on k.user_id = $1 and k.store_key = s.store_key and k.code_key = s.code_key
+    left join one_inbox.shares h
+      on h.store_key = s.store_key and h.code_key = s.code_key and h.shared_at > now() - interval '30 days'
   )`;
 
 const COLUMNS = `store_key, code_key, message_id, account_ids, store, code, headline,
-  expires_on::text as expires_on, url, subject, received_at, status`;
+  expires_on::text as expires_on, url, subject, received_at, status, shared`;
 
 // Can still be used on the person's own date ($2). With no last day, a code counts for 90 days.
 const USABLE = `(status = 'active' and case
@@ -57,23 +61,26 @@ interface CodeRow {
   subject: string;
   received_at: Date;
   status: OfferStatus;
+  shared: boolean;
 }
 
 export async function listOffers(userId: string, query: OfferQuery): Promise<Offer[]> {
+  if (query.accountId) await ownAccount(userId, query.accountId);
   const past = query.show === 'past';
   const rows = await db.query<CodeRow>(
     `${CODES}
      select ${COLUMNS} from codes
-     where status <> 'hidden' and ${USABLE} = $3
-       and ($4::uuid is null or $4::uuid = any(account_ids))
-       and not exists (
-         select from unnest($5::text[]) word
-         where strpos(lower(concat_ws(' ', store, code, headline, subject)), word) = 0
-       )
+     where status <> 'hidden' and ${USABLE} = $3 and ($4::uuid is null or $4::uuid = any(account_ids))
      order by ${past ? '' : 'expires_on nulls last,'} received_at desc, store_key, code_key`,
-    [userId, checkDay(query.today), !past, query.accountId ?? null, searchWords(query.q)],
+    [userId, checkDay(query.today), !past, query.accountId ?? null],
   );
-  return rows.map(toOffer);
+  const words = searchWords(query.q);
+  return rows
+    .filter((row) => {
+      const text = `${row.store} ${row.code} ${row.headline} ${row.subject}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    })
+    .map(toOffer);
 }
 
 /** How many codes can still be used. The same ones the list shows. */
@@ -85,14 +92,23 @@ export async function countCodes(userId: string, today: string): Promise<number>
   return row?.codes ?? 0;
 }
 
-/** Remembers that a code was used or removed, or forgets it again ('active'). */
-export async function markOffer(userId: string, id: string, status: OfferStatus): Promise<Offer> {
+/** One code of this person's, by the id the screens know it by. Anybody else's is `not-found`. */
+export async function findOffer(
+  userId: string,
+  id: string,
+): Promise<{ offer: Offer; storeKey: string; codeKey: string }> {
   const [storeKey, codeKey] = readId(id);
   const [row] = await db.query<CodeRow>(
     `${CODES} select ${COLUMNS} from codes where store_key = $2 and code_key = $3`,
     [userId, storeKey, codeKey],
   );
   if (!row) throw gone();
+  return { offer: toOffer(row), storeKey, codeKey };
+}
+
+/** Remembers that a code was used or removed, or forgets it again ('active'). */
+export async function markOffer(userId: string, id: string, status: OfferStatus): Promise<Offer> {
+  const { offer, storeKey, codeKey } = await findOffer(userId, id);
   if (status === 'active') {
     await db.query('delete from one_inbox.code_marks where user_id = $1 and store_key = $2 and code_key = $3', [
       userId,
@@ -106,7 +122,7 @@ export async function markOffer(userId: string, id: string, status: OfferStatus)
       [userId, storeKey, codeKey, status],
     );
   }
-  return toOffer({ ...row, status });
+  return { ...offer, status };
 }
 
 function toOffer(row: CodeRow): Offer {
@@ -122,6 +138,7 @@ function toOffer(row: CodeRow): Offer {
     subject: row.subject,
     receivedAt: row.received_at.toISOString(),
     status: row.status,
+    shared: row.shared,
   };
 }
 
@@ -131,10 +148,8 @@ function makeId(storeKey: string, codeKey: string): string {
 }
 
 function readId(id: string): [string, string] {
-  const parts = Buffer.from(id, 'base64url').toString().split('\n');
-  const [storeKey, codeKey] = parts;
-  if (parts.length !== 2 || !storeKey || !codeKey || makeId(storeKey, codeKey) !== id || id.length > 2000) throw gone();
-  if (storeKey.includes('\0') || codeKey.includes('\0')) throw gone();
+  const [storeKey = '', codeKey = ''] = Buffer.from(id.slice(0, 2000), 'base64url').toString().split('\n');
+  if (makeId(storeKey, codeKey) !== id || !codeKey || storeKey.includes('\0') || codeKey.includes('\0')) throw gone();
   return [storeKey, codeKey];
 }
 

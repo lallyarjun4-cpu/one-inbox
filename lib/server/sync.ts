@@ -4,7 +4,7 @@ import type { SyncResult } from '../types.ts';
 import { db } from './db.ts';
 import { graph, OutlookProblem, type Outlook } from './graph.ts';
 import { Problem } from './http.ts';
-import { lockMailbox, LostLock, save, startAgain, unlockMailbox, type Mailbox } from './inbox.ts';
+import { hasId, lockMailbox, LostLock, save, startAgain, unlockMailbox, type Mailbox } from './inbox.ts';
 import { FIELDS, type OutlookEmail } from './sorting.ts';
 
 type State = SyncResult['accounts'][number]['state'];
@@ -18,7 +18,8 @@ const LONGEST_WAIT = 60 * 60_000;
 const FROM_THE_TOP = `/me/mailFolders/inbox/messages/delta?$select=${FIELDS}&$orderby=receivedDateTime%20desc`;
 const NEWEST = `/me/mailFolders/inbox/messages?$select=${FIELDS}&$orderby=receivedDateTime%20desc&$top=${PAGE}`;
 
-/** Checks all of somebody's mailboxes, for about 25 seconds: after that comes the next request. */
+/** Checks all of somebody's mailboxes. After `budget` milliseconds it starts nothing new, but it does finish
+ *  what it is waiting for. However small the budget, a silent Outlook can make that take 20 seconds. */
 export async function syncPerson(userId: string, budget = 25_000): Promise<SyncResult> {
   const rows = await db.query<{ id: string }>(
     'select id from one_inbox.accounts where user_id = $1 order by lock_until nulls first, created_at',
@@ -105,15 +106,18 @@ async function follow(mailbox: Mailbox, until: number, count: Count): Promise<St
       page = await outlook.call<Page>(from ?? FROM_THE_TOP, { prefer: `odata.maxpagesize=${size}`, until: atLeast(until) });
     } catch (error) {
       if (!(error instanceof OutlookProblem)) throw error;
-      if (from && !startedAgain && isForgotten(error)) {
+      const choked = (error.status === 0 || error.status >= 500) && error.code !== 'busy';
+      // Outlook can choke on a page of big emails. One by one they usually get through.
+      if (choked && size > 1 && Date.now() < until) {
+        size = 1;
+        continue;
+      }
+      // Some saved places never work again without Outlook saying why. From the top there is a way round it,
+      // but it is a long one, so only when it really is this place and not all of Outlook that is down.
+      if (from && !startedAgain && (isForgotten(error) || (choked && mailbox.stuck && (await isAwake(outlook))))) {
         startedAgain = true;
         ends = 0;
         await startAgain(mailbox);
-        continue;
-      }
-      // Outlook can choke on a page of big emails. One by one they usually get through.
-      if (size > 1 && (error.status === 0 || error.status >= 500) && error.code !== 'busy' && Date.now() < until) {
-        size = 1;
         continue;
       }
       throw error;
@@ -147,10 +151,14 @@ async function peek(mailbox: Mailbox, outlook: Outlook, count: Count): Promise<v
     await db.query('update one_inbox.accounts set total = $3 where id = $1 and lock_id = $2', [mailbox.id, mailbox.lock, inbox.totalItemCount]);
   }
   if (!Array.isArray(newest?.value)) return;
-  mailbox.newest = newest.value.map((email) => email.id);
+  mailbox.newest = newest.value.filter(hasId).map((email) => email.id);
   // Counted as the round before, so that whatever leaves the Inbox during the walk is still noticed at the end.
   count(await save(mailbox, outlook, newest.value, { round: mailbox.round - 1 }));
 }
+
+/** Whether Outlook answers a simple question about this mailbox just now. */
+const isAwake = (outlook: Outlook) =>
+  outlook.call('/me/mailFolders/inbox?$select=id', { until: Date.now() + PATIENCE }).then(() => true, () => false);
 
 const atLeast = (until: number) => Math.max(until, Date.now() + PATIENCE);
 

@@ -7,36 +7,36 @@ import { Problem } from './http.ts';
 import { searchWords } from './text.ts';
 
 // Every code of one person ($1). The newest email decides the headline, link and last day.
+// Each row is read once, on purpose. With the newest ones joined back on afterwards, a database without
+// statistics (right after a first load) compared every code with every used one, and took ten times as long.
 const CODES = `
   with sent as (
-    select o.store_key, o.code_key,
-      max(o.received_at) as received_at,
-      (array_agg(o.message_id order by o.received_at desc, o.message_id))[1] as message_id,
-      array_agg(o.account_id order by o.received_at desc, o.message_id) as account_ids,
-      (array_agg(o.expires_on order by o.received_at desc, o.message_id)
-        filter (where o.expires_on is not null))[1] as known_last_day
+    select o.store_key, o.code_key, o.store, o.code, o.headline, o.url, o.expires_on, o.received_at, o.message_id, m.subject,
+      row_number() over newest_first as turn,
+      array_agg(o.account_id) over (newest_first rows between unbounded preceding and unbounded following) as account_ids,
+      (array_agg(o.expires_on) filter (where o.expires_on is not null)
+        over (newest_first rows between unbounded preceding and unbounded following))[1] as known_last_day
     from one_inbox.offers o
     -- Emails archived from here still count, deleted ones don't.
     join one_inbox.messages m on m.id = o.message_id and m.place <> 'trash'
     where o.user_id = $1
-    group by o.store_key, o.code_key
+    window newest_first as (partition by o.store_key, o.code_key order by o.received_at desc, o.message_id)
   ),
   codes as (
-    select s.*, n.store, n.code, n.headline, n.url, m.subject,
+    select s.store_key, s.code_key, s.message_id, s.account_ids, s.store, s.code, s.headline, s.url, s.subject, s.received_at,
       -- The newest email often leaves out the last day an earlier one gave. A last day that had already
       -- gone by when the newest email came is dropped: the store is offering the code again.
-      coalesce(n.expires_on, case
+      coalesce(s.expires_on, case
         when s.known_last_day >= (s.received_at at time zone 'UTC')::date then s.known_last_day
       end) as expires_on,
       coalesce(k.status, 'active') as status,
       h.shared_at is not null as shared
     from sent s
-    join one_inbox.offers n on n.message_id = s.message_id and n.code_key = s.code_key
-    join one_inbox.messages m on m.id = s.message_id
     left join one_inbox.code_marks k
       on k.user_id = $1 and k.store_key = s.store_key and k.code_key = s.code_key
     left join one_inbox.shares h
       on h.store_key = s.store_key and h.code_key = s.code_key and h.shared_at > now() - interval '30 days'
+    where s.turn = 1
   )`;
 
 const COLUMNS = `store_key, code_key, message_id, account_ids, store, code, headline,

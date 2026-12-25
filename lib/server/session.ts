@@ -5,7 +5,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { readCookie, writeCookie } from './cookies.ts';
 import { hash, randomToken } from './crypto.ts';
 import { db } from './db.ts';
-import { isMember } from './discord.ts';
+import { isMember, site } from './discord.ts';
 import { Problem } from './http.ts';
 
 const COOKIE = 'one-inbox';
@@ -13,15 +13,17 @@ const DAYS = 60;
 
 /** The id of the person who is logged in. */
 export async function requirePerson(request: Request): Promise<string> {
-  const session = await findSession(request);
-  if (!session) throw new Problem('signed-out', 'You are logged out. Log in again to carry on.');
-  if (session.due && !(await renew(session))) {
-    throw new Problem('signed-out', 'You are no longer in the Discord server this site is for, so you have been logged out.');
-  }
-  return session.user_id;
+  return (await requireSession(request)).user_id;
 }
 
-/** The same, for pages and trips: nobody is fine too. */
+/** Only whoever owns the site's Discord app gets past this. */
+export async function requireOwner(request: Request): Promise<void> {
+  const { discord_id } = await requireSession(request);
+  const { ownerIds } = await site();
+  if (!ownerIds.includes(discord_id)) throw new Problem('forbidden', "Only the owner of this site's Discord app can do that.");
+}
+
+/** Like `requirePerson`, for pages and trips, where nobody is fine too. */
 export async function currentPerson(request: Request): Promise<string | null> {
   return (await findSession(request))?.user_id ?? null;
 }
@@ -31,6 +33,15 @@ interface Session {
   user_id: string;
   discord_id: string;
   due: boolean; // for its daily renewal
+}
+
+async function requireSession(request: Request): Promise<Session> {
+  const session = await findSession(request);
+  if (!session) throw new Problem('signed-out', 'You are logged out. Log in again to carry on.');
+  if (session.due && !(await renew(session))) {
+    throw new Problem('signed-out', 'You are no longer in the Discord server this site is for, so you have been logged out.');
+  }
+  return session;
 }
 
 async function findSession(request: Request): Promise<Session | null> {
@@ -57,10 +68,9 @@ async function renew(session: Session): Promise<boolean> {
   );
   if (!first.length) return true;
 
-  // Three seconds at most: nobody should have to wait because Discord is having a bad day.
-  const member = await Promise.race([isMember(session.discord_id), pause(3_000, null, { ref: false })]).catch(() => null);
+  const member = await askDiscord(session.discord_id);
   if (member === false) {
-    await db.query('delete from one_inbox.sessions where user_id = $1', [session.user_id]);
+    await endAll(session.user_id);
     return false;
   }
   if (member) {
@@ -73,6 +83,45 @@ async function renew(session: Session): Promise<boolean> {
   return true;
 }
 
+/** Are they in the server? Null when Discord didn't say within three seconds: nobody should have to wait
+ *  because Discord is having a bad day. */
+function askDiscord(discordId: string): Promise<boolean | null> {
+  return Promise.race([isMember(discordId), pause(3_000, null, { ref: false })]).catch(() => null);
+}
+
+const answers = new Map<string, { until: number; answer: Promise<boolean> }>();
+
+/** May their mail be read while they are not here themselves, as the daily check does? Not once they have
+ *  left the server: then this logs them out everywhere, just as coming back would have done. */
+export function mayReadFor(userId: string, discordId: string): Promise<boolean> {
+  const known = answers.get(userId);
+  if (known && known.until > Date.now()) return known.answer;
+  const answer = askDiscord(discordId).then(async (member) => {
+    if (member === false) await endAll(userId);
+    return member !== false;
+  });
+  // Reading a mailbox takes many calls to Outlook. One question to Discord is enough for all of them.
+  answers.set(userId, { until: Date.now() + 10 * 60_000, answer });
+  return answer;
+}
+
+/** Ends every session of somebody. Their mailboxes are left alone until they are back. */
+async function endAll(userId: string): Promise<void> {
+  // A check that is under way stops too: it may only write while the lock is its own. `lock_until` decides
+  // whose turn it is in the daily check, so these go to the back and don't hold anybody up.
+  await db.query(
+    `with ended as (delete from one_inbox.sessions where user_id = $1)
+     update one_inbox.accounts set wait_until = 'infinity', lock_until = 'infinity', lock_id = null where user_id = $1`,
+    [userId],
+  );
+}
+
+/** They are back, so their mailboxes are read again: the other side of `endAll`. Logging in does this. So
+ *  should a button in Discord, which says just as surely who they are and that they are in the server. */
+export async function wakeMailboxes(userId: string): Promise<void> {
+  await db.query(`update one_inbox.accounts set wait_until = null, lock_until = null where user_id = $1 and wait_until = 'infinity'`, [userId]);
+}
+
 /** Answers with the cookie to send along. Whoever was logged in here before is not any more. */
 export async function startSession(request: Request, userId: string): Promise<string> {
   const token = randomToken();
@@ -83,6 +132,7 @@ export async function startSession(request: Request, userId: string): Promise<st
     userId,
     DAYS,
   ]);
+  await wakeMailboxes(userId);
   return sessionCookie(request, token);
 }
 
@@ -95,7 +145,7 @@ export function keepSession(request: Request): string {
 /** Logs out this browser, or everywhere. Answers with the cookie that clears this one. */
 export async function endSession(request: Request, everywhere = false): Promise<string> {
   const session = await findSession(request);
-  if (session && everywhere) await db.query('delete from one_inbox.sessions where user_id = $1', [session.user_id]);
+  if (session && everywhere) await endAll(session.user_id);
   else if (session) await db.query('delete from one_inbox.sessions where token_hash = $1', [session.token_hash]);
   return clearedSession(request);
 }

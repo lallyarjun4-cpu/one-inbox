@@ -3,10 +3,10 @@
 import { createServer, type Socket } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import type { SetupStatus } from '../../lib/types.ts';
-import { hash } from '../../lib/server/crypto.ts';
+import { hash, randomToken } from '../../lib/server/crypto.ts';
 import { closeDatabase, db } from '../../lib/server/db.ts';
 import { currentUser, setupStatus } from '../../lib/server/pages.ts';
-import { withSettings } from './auth-helpers.ts';
+import { intercept, withSettings } from './auth-helpers.ts';
 import { startWorld, type World } from './world.ts';
 
 // Stands in for Next, which knows the headers of the page being made.
@@ -137,6 +137,32 @@ describe('with a database', () => {
     expect(problem(await setupStatus(), 'DISCORD_CLIENT_SECRET')).toBeNull();
   });
 
+  test('whatever Discord answers, no piece of a secret is shown', async () => {
+    const secrets = Object.fromEntries(['MICROSOFT_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'APP_SECRET'].map((name) => [name, randomToken()]));
+    const all = Object.values(secrets).join(' ');
+    const answers: (() => Response | Promise<Response>)[] = [
+      () => Response.json({ message: all, code: 0 }, { status: 401 }),
+      () => Response.json({ message: all, code: 0, errors: { token: all } }, { status: 400 }),
+      () => Response.json({ error: 'invalid_client', error_description: all }, { status: 401 }),
+      () => Response.json({ id: all, verify_key: all, owner: { id: all } }),
+      () => Response.json({ id: secrets.DISCORD_BOT_TOKEN, verify_key: 'x', owner: null, team: null }),
+      () => Response.json(null),
+      () => Response.json([all]),
+      () => new Response(`<html>${all}</html>`, { status: 502 }),
+      () => Promise.reject(new TypeError(`fetch failed: ${all}`)),
+    ];
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const answer of answers) {
+      await db.query('delete from one_inbox.site');
+      const spy = intercept(world.discord.origin, answer);
+      const text = await withSettings(secrets, async () => JSON.stringify([await setupStatus(), log.mock.calls]));
+      spy.mockRestore();
+      for (const secret of Object.values(secrets)) {
+        for (let start = 0; start + 5 <= secret.length; start++) expect(text).not.toContain(secret.slice(start, start + 5));
+      }
+    }
+  });
+
   test('the addresses to register are for the address the visitor is on', async () => {
     asked.headers = { host: '10.0.0.7:3000', 'x-forwarded-host': 'inbox.example', 'x-forwarded-proto': 'https' };
     expect(await setupStatus()).toMatchObject({
@@ -224,6 +250,7 @@ describe('the database', () => {
       ['53300', 'sorry, too many clients already', /too many visitors/],
       ['57P03', 'the database system is starting up', /Something is wrong with the database \(its own code for it is 57P03\)/],
       ["some-user's", 'who knows, some-name', /^Something is wrong with the database\.$/],
+      ['HUSH7', `postgresql://some-user:${PASSWORD}@127.0.0.1/some-name is no good`, /^Something is wrong with the database\.$/],
     ];
     for (const [C, M, words] of answers) {
       const { url, stop } = await answering({ S: 'FATAL', C, M });

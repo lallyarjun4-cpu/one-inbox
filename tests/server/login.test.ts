@@ -17,6 +17,8 @@ afterEach(() => {
 });
 afterAll(() => world.close());
 
+/** How often a code was handed in at Discord. A trip that isn't good must not get that far. */
+const swaps = () => world.discord.requests.filter(({ path }) => path.endsWith('/oauth2/token')).length;
 const people = async () => (await db.query<{ count: number }>('select count(*)::int as count from one_inbox.users'))[0]!.count;
 
 test('the way to Discord', async () => {
@@ -116,13 +118,10 @@ test('a trip only counts in the browser it started in, once, and for ten minutes
     return { browser, back: back.pathname + back.search, state: back.searchParams.get('state')!, code: back.searchParams.get('code')! };
   };
   const expired = '?problem=expired';
+  const before = swaps();
 
   const elsewhere = await start();
   expect((await visit(world.browser(), elsewhere.back)).search).toBe(expired);
-
-  const twice = await start();
-  expect((await visit(twice.browser, twice.back)).search).toBe('');
-  expect((await visit(twice.browser, twice.back)).search).toBe(expired);
 
   const withoutState = await start();
   expect(await comeBack(withoutState.browser, 'discord', { code: withoutState.code })).toBe(`/${expired}`);
@@ -140,10 +139,21 @@ test('a trip only counts in the browser it started in, once, and for ten minutes
   mine.browser.cookies.set([...mine.browser.cookies.keys()][0]!, [...theirs.browser.cookies.values()][0]!);
   expect((await visit(mine.browser, mine.back)).search).toBe(expired);
 
-  const slow = await start();
-  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10 * 60_000 + 1 });
-  expect((await visit(slow.browser, slow.back)).search).toBe(expired);
-  vi.useRealTimers();
+  // Somebody who takes long to log in at Discord. The code they come back with is a fresh one.
+  for (const [seconds, end] of [[599, ''], [601, expired]] as const) {
+    const browser = world.browser();
+    const page = await visit(browser, '/api/auth/discord');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + seconds * 1000 });
+    const back = new URL(await world.discord.approve(page.href, alex.id));
+    expect((await visit(browser, back.pathname + back.search)).search).toBe(end);
+    vi.useRealTimers();
+  }
+  expect(swaps()).toBe(before + 1);
+
+  const twice = await start();
+  expect((await visit(twice.browser, twice.back)).search).toBe('');
+  expect((await visit(twice.browser, twice.back)).search).toBe(expired);
+  expect(swaps()).toBe(before + 2);
 });
 
 test('a trip to Microsoft does not count as one to Discord', async () => {
@@ -152,7 +162,9 @@ test('a trip to Microsoft does not count as one to Discord', async () => {
   const state = page.searchParams.get('state')!;
   const [name, value] = [...browser.cookies].find(([name]) => name.includes('microsoft'))!;
   browser.cookies.set(name.replace('microsoft', 'discord'), value);
+  const before = swaps();
   expect(await comeBack(browser, 'discord', { code: 'any', state })).toBe('/?problem=expired');
+  expect(swaps()).toBe(before);
 });
 
 test('two tabs at once both work, and forgotten trips are tidied up', async () => {

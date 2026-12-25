@@ -217,7 +217,15 @@ async function batch(accountId: string, requests: BatchRequest[], until = Date.n
         return { id: String(index + 1), method, url: path, headers, body };
       }),
     };
-    const { value, token } = await ask(accountId, '/$batch', { method: 'POST', body, until }, false, refused);
+    let sent: Awaited<ReturnType<typeof ask>>;
+    try {
+      sent = await ask(accountId, '/$batch', { method: 'POST', body, until }, false, refused);
+    } catch (error) {
+      // What went through the first time is done, whatever happens to the rest.
+      if (tries > 1 && error instanceof Problem) break;
+      throw error;
+    }
+    const { value, token } = sent;
     const responses = new Map<string, any>();
     for (const one of (value as { responses?: any[] })?.responses ?? []) responses.set(String(one?.id), one);
 

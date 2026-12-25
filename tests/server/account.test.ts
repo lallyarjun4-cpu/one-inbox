@@ -161,18 +161,25 @@ test('deleting everything about somebody', async () => {
     await email(userId, ids[0]!);
     await db.query(`insert into one_inbox.sender_rules (user_id, address, box) values ($1, 'news@harbour-books.example', 'promos')`, [userId]);
   }
+  for (const { browser } of [alex, billie]) {
+    await db.query(`insert into one_inbox.adding (discord_id, token, until) values ($1, 'sealed', now() + interval '14 minutes')`, [browser.person!.id]);
+  }
   const { status, body, headers } = await alex.browser.delete('/api/me');
   expect([status, body]).toEqual([200, { ok: true }]);
   expect(headers.getSetCookie()).toEqual(['one-inbox=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax']);
   expect((await phone.get('/api/me')).status).toBe(401);
-  const tables = await db.query<{ name: string }>(
-    `select table_name as name from information_schema.columns where table_schema = 'one_inbox' and column_name = 'user_id'`,
+  // Every table that says whose something is, also the ones that are added later.
+  const tables = await db.query<{ name: string; whose: string }>(
+    `select table_name as name, column_name as whose from information_schema.columns
+     where table_schema = 'one_inbox' and column_name in ('user_id', 'discord_id')`,
   );
-  expect(tables.length).toBeGreaterThanOrEqual(6);
-  for (const { name } of tables) {
-    expect(await db.query(`select 1 from one_inbox.${name} where user_id = $1`, [alex.userId]), name).toEqual([]);
+  expect(tables.length).toBeGreaterThanOrEqual(8);
+  for (const { name, whose } of tables) {
+    const id = whose === 'user_id' ? alex.userId : alex.browser.person!.id;
+    expect(await db.query(`select 1 from one_inbox.${name} where ${whose} = $1`, [id]), name).toEqual([]);
   }
   expect((await me(billie.browser)).accounts).toHaveLength(1);
+  expect(await db.query('select 1 from one_inbox.adding where discord_id = $1', [billie.browser.person!.id])).toHaveLength(1);
 
   // Coming back is starting again.
   await phone.logIn(alex.browser.person!);

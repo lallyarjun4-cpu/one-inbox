@@ -116,6 +116,7 @@ test('a trip only counts in the browser it started in, once, and for ten minutes
   const other = world.browser();
   await other.logIn(alex.person!);
   const expired = '?problem=expired';
+  const before = tokenCalls();
 
   const elsewhere = await halfway(alex, email);
   expect((await visit(other, elsewhere.back)).search).toBe(expired);
@@ -129,11 +130,14 @@ test('a trip only counts in the browser it started in, once, and for ten minutes
   alex.cookies.set(name, `${alex.cookies.get(name)!.slice(0, 60)}AAAA${alex.cookies.get(name)!.slice(64)}`);
   expect((await visit(alex, tampered.back)).search).toBe(expired);
 
-  const slow = await halfway(alex, email);
-  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10 * 60_000 + 1 });
-  expect((await visit(alex, slow.back)).search).toBe(expired);
+  // Somebody who takes long to sign in at Microsoft. The code they come back with is a fresh one.
+  const page = await visit(alex, '/api/auth/microsoft');
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 601_000 });
+  const slow = new URL(await world.microsoft.pick(page.href, email));
+  expect((await visit(alex, slow.pathname + slow.search)).search).toBe(expired);
   vi.useRealTimers();
   expect(await accounts(alex)).toEqual([]);
+  expect(tokenCalls()).toBe(before);
 
   const good = await halfway(alex, email);
   expect(idIn(await visit(alex, good.back))).toMatch(/-/);
@@ -376,8 +380,11 @@ test('picking another mailbox while signing in again adds that one, and the old 
   const alex = await member();
   const id = idIn(await alex.addMailbox(old));
   await db.query(`update one_inbox.accounts set status = 'reconnect', problem = 'Sign in again.' where id = $1`, [id]);
+  const row = () => db.query('select ms_key, email, tokens, status, problem, color from one_inbox.accounts where id = $1', [id]);
+  const before = await row();
   const added = idIn(await alex.addMailbox(other, id));
   expect(added).not.toBe(id);
+  expect(await row()).toEqual(before);
   expect(await accounts(alex)).toMatchObject([
     { id, status: 'reconnect' },
     { id: added, status: 'syncing' },

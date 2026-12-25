@@ -4,6 +4,7 @@ import { seal, unseal } from './crypto.ts';
 import { db } from './db.ts';
 import { Problem } from './http.ts';
 import { MicrosoftRefusal, refreshTokens, type Tokens } from './microsoft.ts';
+import { mayReadFor } from './session.ts';
 import { isUuid } from './text.ts';
 
 const SPARE = 5 * 60_000; // an access token with less than this left is renewed first
@@ -42,11 +43,30 @@ function openTokens(accountId: string, sealed: string): Tokens | null {
   return text ? (JSON.parse(text) as Tokens) : null;
 }
 
-async function readRow(accountId: string): Promise<{ tokens: string }> {
+interface Row {
+  tokens: string;
+  status: string;
+  problem: string | null;
+  user_id: string;
+  discord_id: string;
+  on_hold: boolean | null; // they logged out everywhere, see session.ts
+  away: boolean; // not seen for a day. Everybody who is here themselves has just been seen
+}
+
+/** Everything read from Outlook starts here, so this is also where it stops. */
+async function readRow(accountId: string): Promise<Row> {
   const [row] = isUuid(accountId)
-    ? await db.query<{ tokens: string; status: string; problem: string | null }>('select tokens, status, problem from one_inbox.accounts where id = $1', [accountId])
+    ? await db.query<Row>(
+        `select a.tokens, a.status, a.problem, a.user_id, u.discord_id, a.wait_until = 'infinity' as on_hold,
+           u.seen_at < now() - interval '1 day' as away
+         from one_inbox.accounts a join one_inbox.users u on u.id = a.user_id where a.id = $1`,
+        [accountId],
+      )
     : [];
   if (!row) throw new Problem('not-found', 'That mailbox is not connected here any more.');
+  if (row.on_hold || (row.away && !(await mayReadFor(row.user_id, row.discord_id)))) {
+    throw new Problem('signed-out', 'This mailbox is left alone until you log in again.');
+  }
   // Nothing changes until the person has been to Microsoft, so there is no point in asking again.
   if (row.status === 'reconnect') throw new Problem('reconnect', row.problem ?? SIGN_IN_AGAIN);
   return row;

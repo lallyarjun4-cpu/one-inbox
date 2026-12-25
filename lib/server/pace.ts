@@ -25,13 +25,16 @@ export async function takeTurn(pace: Pace, wanted: number, until: number): Promi
   const places = Math.min(wanted, AT_ONCE);
   if (pace.queue.length || pace.free < places) {
     const mine = await new Promise<boolean>((resolve) => {
-      const waiting = { places, go: () => (clearTimeout(timer), resolve(true)) };
-      const timer = setTimeout(() => {
-        pace.queue = pace.queue.filter((one) => one !== waiting);
+      const waiting = { places, go: () => resolve(true) };
+      pace.queue.push(waiting);
+      const tooLate = () => {
+        const place = pace.queue.indexOf(waiting);
+        if (place < 0) return; // it was let in
+        pace.queue.splice(place, 1);
         letIn(pace);
         resolve(false);
-      }, Math.max(0, until - Date.now()));
-      pace.queue.push(waiting);
+      };
+      setTimeout(tooLate, Math.max(0, until - Date.now())).unref();
     });
     if (!mine) return null;
   } else {

@@ -31,6 +31,7 @@ export async function reply(userId: string, messageId: string, { text, all }: { 
     method: 'POST',
     once: true,
   });
+  if (!draft?.id) throw new OutlookProblem(502);
   const path = `/me/messages/${idInPath(draft.id)}`;
   try {
     await outlook.call(path, { method: 'PATCH', body: { body: onTop(text, draft) }, prefer: 'return=minimal' });

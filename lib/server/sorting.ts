@@ -4,7 +4,7 @@
 import { readPromos } from '../promo/index.ts';
 import type { FoundOffer, PromoResult } from '../promo/types.ts';
 import type { Box } from '../types.ts';
-import { oneLine, storable } from './text.ts';
+import { asText, oneLine, storable } from './text.ts';
 
 export interface OutlookPerson {
   emailAddress?: { name?: string | null; address?: string | null } | null;
@@ -63,10 +63,10 @@ const MOST_CODES = 20;
 
 export function toRow(email: OutlookEmail): EmailRow {
   const person = (email.from?.emailAddress ? email.from : email.sender)?.emailAddress;
-  const from_address = oneLine(person?.address ?? '', 320).toLowerCase();
-  const from_name = oneLine(person?.name ?? '', 200) || from_address || 'Unknown sender';
-  const subject = oneLine(email.subject ?? '', 500);
-  const preview = oneLine(email.bodyPreview ?? '', 300);
+  const from_address = oneLine(person?.address, 320).toLowerCase();
+  const from_name = oneLine(person?.name, 200) || from_address || 'Unknown sender';
+  const subject = oneLine(email.subject, 500);
+  const preview = oneLine(email.bodyPreview, 300);
   const received_at = time(email.receivedDateTime) ?? time(email.sentDateTime);
 
   const promo = read(email, { from_name, from_address, subject, received_at: received_at ?? new Date().toISOString() });
@@ -89,7 +89,7 @@ export function toRow(email: OutlookEmail): EmailRow {
     store,
     store_key,
     codes,
-    deal: oneLine(promo.offers[0]?.headline ?? '', 200) || null,
+    deal: oneLine(promo.offers[0]?.headline, 200) || null,
     search: [from_name, from_address, subject, preview, store, ...codes].join(' ').toLowerCase(),
     found,
   };
@@ -106,18 +106,23 @@ export function isRead(email: OutlookEmail): boolean | null {
   return typeof email.isRead === 'string' ? email.isRead.toLowerCase() === 'true' : null;
 }
 
+/** Whether the text of the email is just that, and not a page with markup. */
+export function isPlain(email: OutlookEmail): boolean {
+  return asText(email.body?.contentType).toLowerCase() === 'text';
+}
+
 function read(
   email: OutlookEmail,
   { from_name, from_address, subject, received_at }: { from_name: string; from_address: string; subject: string; received_at: string },
 ): PromoResult {
-  const text = (email.body?.content ?? '').slice(0, LONGEST_READ);
+  const text = asText(email.body?.content).slice(0, LONGEST_READ);
   try {
     return readPromos({
       fromName: from_name,
       fromAddress: from_address,
       subject,
-      preview: email.bodyPreview ?? '',
-      ...(email.body?.contentType?.toLowerCase() === 'text' ? { text } : { html: text }),
+      preview: asText(email.bodyPreview),
+      ...(isPlain(email) ? { text } : { html: text }),
       receivedAt: received_at,
     });
   } catch (error) {
@@ -130,7 +135,7 @@ function read(
 function codesIn(offers: FoundOffer[], store: string, store_key: string): FoundCode[] {
   const found = new Map<string, FoundCode>();
   for (const offer of offers) {
-    const code = oneLine(offer.code ?? '', 60);
+    const code = oneLine(offer.code, 60);
     const code_key = code.toUpperCase();
     if (!code || found.has(code_key) || found.size >= MOST_CODES) continue;
     const headline = oneLine(offer.headline, 200) || 'Promo code';

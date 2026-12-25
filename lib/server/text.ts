@@ -5,6 +5,11 @@ export function storable(text: string): string {
   return Buffer.from(text.replaceAll('\0', '')).toString();
 }
 
+/** Outlook promises text in most places. Should anything else turn up there, it counts as nothing. */
+export function asText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
 /** At most this many characters, never cutting an emoji in half. */
 export function shorten(text: string, length: number): string {
   if (text.length <= length) return text;
@@ -19,8 +24,8 @@ const UNWANTED = /[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u
 const GAPS = /[\s\u00AD\u034F\u115F\u1160\u180E\u200B-\u200F\u2060-\u2064\u2800\u3164\uFFFC]{2,}|\s/g;
 
 /** What somebody would read, on one line. */
-export function oneLine(text: string, length: number): string {
-  const start = storable(text.slice(0, length * 10));
+export function oneLine(text: unknown, length: number): string {
+  const start = storable(asText(text).slice(0, length * 10));
   return shorten(start.replace(UNWANTED, '').replace(GAPS, ' ').trim(), length);
 }
 

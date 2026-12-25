@@ -39,7 +39,7 @@ export async function checkSetup(request: Request): Promise<SetupStatus> {
   }
 
   const items = SETTINGS.map((key) => ({ key, ok: !problems[key], problem: problems[key] }));
-  const discordWorks = app !== null && !problems.DISCORD_BOT_TOKEN && !problems.DISCORD_CLIENT_SECRET;
+  const discordWorks = app !== null && /^\d{5,25}$/.test(app.id) && !problems.DISCORD_BOT_TOKEN && !problems.DISCORD_CLIENT_SECRET;
   return {
     ready: items.every((item) => item.ok) && Boolean(app?.serverId),
     items,
@@ -102,6 +102,7 @@ const DATABASE_PROBLEMS: Record<string, string> = {
   ECONNRESET: NO_ANSWER,
   EAI_AGAIN: NO_ANSWER,
   EHOSTUNREACH: NO_ANSWER,
+  EPIPE: NO_ANSWER,
   ENETUNREACH: NO_ANSWER,
   ETIMEDOUT: NO_ANSWER,
 };
@@ -118,5 +119,7 @@ function databaseProblem(error: unknown): string {
   if (/password|authentication/i.test(words)) return DATABASE_PROBLEMS['28P01']!;
   if (/certificate|ssl|tls/i.test(words) || /CERT|SSL|TLS/.test(name)) return 'The database answers, but not over a connection this site trusts.';
   if (/timeout|terminated/i.test(words)) return NO_ANSWER;
-  return `Something is wrong with the database${/^[0-9A-Z]{5}$/.test(name) ? ` (its own code for it is ${name})` : ''}.`;
+  // The code helps when asking somebody for help. A database that answers with a piece of its address instead gets nothing.
+  const code5 = /^[0-9A-Z]{5}$/.test(name) && !env().databaseUrl.toUpperCase().includes(name);
+  return `Something is wrong with the database${code5 ? ` (its own code for it is ${name})` : ''}.`;
 }

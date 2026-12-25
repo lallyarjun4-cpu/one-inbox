@@ -110,7 +110,7 @@ function nameOf(file: OutlookFile): string {
   // Keep the ending: it decides which program opens the file.
   const ending = isKind(file, 'itemAttachment') ? '.eml' : (/\.\w{1,10}$/.exec(clean)?.[0] ?? '');
   const start = clean.toLowerCase().endsWith(ending.toLowerCase()) ? clean.slice(0, clean.length - ending.length) : clean;
-  return (shorten(start, 140) || (ending ? 'Email' : 'File')) + ending;
+  return (shorten(start, 140).trim() || (ending ? 'Email' : 'File')) + ending;
 }
 
 /** RFC 6266: a plain name for old programs, and the real one next to it. */

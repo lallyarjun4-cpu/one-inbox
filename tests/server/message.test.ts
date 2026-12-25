@@ -16,7 +16,7 @@ beforeAll(async () => {
       emails: [
         ...letters(45),
         advert('SAVE20', { receivedAt: NOON - 1000 }),
-        { from: JO, subject: 'Discount of 50% on C:\\garden_tools', text: 'Half price!\r\nSee https://jo.example/a?b=1&c=2.\r\n<b>Not bold</b>', receivedAt: new Date(NOON - 2000) },
+        { from: JO, subject: 'The shed is 50% done, see C:\\garden_tools', text: 'Nearly there!\r\nSee https://jo.example/a?b=1&c=2.\r\n<b>Not bold</b>', receivedAt: new Date(NOON - 2000) },
         {
           from: JO,
           subject: 'Photos',
@@ -117,8 +117,8 @@ test('search looks for every word, exactly as typed', async () => {
   expect(await search('northway')).toEqual(['20% off everything this week']); // a shop
   expect(await search('save20', 'inbox')).toEqual([]);
   // Signs that mean something to a database are just signs.
-  expect(await search('50%')).toEqual(['Discount of 50% on C:\\garden_tools']);
-  expect(await search('C:\\garden_')).toEqual(['Discount of 50% on C:\\garden_tools']);
+  expect(await search('50%')).toEqual(['The shed is 50% done, see C:\\garden_tools']);
+  expect(await search('C:\\garden_')).toEqual(['The shed is 50% done, see C:\\garden_tools']);
   expect(await search('l_tter')).toEqual([]);
   expect(await search('%')).toHaveLength(2);
   expect(await search("'; drop table one_inbox.messages; --")).toEqual([]);
@@ -162,11 +162,11 @@ test('a plain email keeps its lines, and nothing in it becomes HTML', async () =
     const response = await answer();
     if (!url.includes('$select=body')) return response;
     const email = await response.json();
-    return Response.json({ ...email, body: { contentType: 'text', content: 'Half price!\r\nSee https://jo.example/a?b=1&c=2.\r\n<b>Not bold</b>' }, webLink: 'javascript:alert(1)' });
+    return Response.json({ ...email, body: { contentType: 'text', content: 'Nearly there!\r\nSee https://jo.example/a?b=1&c=2.\r\n<b>Not bold</b>' }, webLink: 'javascript:alert(1)' });
   });
-  const detail = await open('Discount of 50% on C:\\garden_tools');
+  const detail = await open('The shed is 50% done, see C:\\garden_tools');
   expect(detail.html).toBe(
-    '<div>Half price!<br>See <a href="https://jo.example/a?b=1&amp;c=2">https://jo.example/a?b=1&amp;c=2</a>.<br>&lt;b&gt;Not bold&lt;/b&gt;</div>',
+    '<div>Nearly there!<br>See <a href="https://jo.example/a?b=1&amp;c=2">https://jo.example/a?b=1&amp;c=2</a>.<br>&lt;b&gt;Not bold&lt;/b&gt;</div>',
   );
   expect(detail.outlookUrl).toBeNull();
   expect(textToHtml('"><img src=x onerror=alert(1)> http://a.example/"onmouseover="x')).not.toMatch(/<img|"on/);

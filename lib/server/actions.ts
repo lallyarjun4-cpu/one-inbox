@@ -24,7 +24,7 @@ export function readActionRequest(body: Record<string, unknown>): ActionRequest 
   }
   if (!ids.length) throw new Problem('bad-request', 'Pick at least one email.');
   if (ids.length > MOST) throw new Problem('bad-request', `Pick at most ${MOST} emails at a time.`);
-  return { ids: [...new Set(ids as string[])], action: action as MessageAction, always: always === true };
+  return { ids: [...new Set((ids as string[]).map((id) => id.toLowerCase()))], action: action as MessageAction, always: always === true };
 }
 
 interface Row {
@@ -52,7 +52,7 @@ export async function act(userId: string, { ids, action, always }: ActionRequest
     );
   }
   const found = new Set(rows.map((row) => row.id));
-  for (const id of ids) if (!found.has(id.toLowerCase())) failures.set(id, GONE_HERE);
+  for (const id of ids) if (!found.has(id)) failures.set(id, GONE_HERE);
   return {
     done: ids.filter((id) => !failures.has(id)),
     failed: [...failures].map(([id, message]) => ({ id, message })),
@@ -83,7 +83,9 @@ async function changeInOutlook(accountId: string, rows: Row[], action: MessageAc
       if (!problem) done.push(row.id);
       // Not in the way any more is all that archive and delete are for.
       else if (gone.has(row.id) && (action === 'archive' || action === 'trash')) return;
-      else failures.set(row.id, gone.has(row.id) || problem.status !== 404 ? problem.message : NO_FOLDER);
+      // Outlook still has the email, so it is the folder that it could not find.
+      else if (problem.status === 404 && action === 'archive') failures.set(row.id, NO_FOLDER);
+      else failures.set(row.id, problem.message);
     });
     await writeDown(accountId, action, done, [...gone], copies);
   }

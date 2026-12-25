@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
-import type { MessageDetail } from '../../lib/types.ts';
+import type { Me, MessageDetail } from '../../lib/types.ts';
+import { sendAttachment } from '../../lib/server/attachments.ts';
 import { ALEX, find, interfere, JO, leaveAlone, NOON, SAM, syncAll } from './message-samples.ts';
 import { startWorld, type Browser, type World } from './world.ts';
 
@@ -24,7 +25,7 @@ beforeAll(async () => {
             file('Bill.pdf'), file('sun.png', 'image/png'), file('photo.jpg', 'IMAGE/JPG; name="photo.jpg"'), file('drawing.svg', 'image/svg+xml', '<svg onload="alert(1)"/>'),
             file('page.html', 'text/html', '<script>alert(1)</script>'), file('big.zip', 'application/zip', BIG),
             file('..\\..\\etc/pass"wd\r\nSet-Cookie: a=b;.txt'), file('Überraschung für 日本 \'100%\' (1)*.pdf'), file('\u202Efdp.exe'), file('   '), file(`${'long '.repeat(80)}.docx`),
-            file('odd', 'nonsense\r\nx: y'),
+            file('odd', 'nonsense'),
           ],
         },
       ],
@@ -120,6 +121,22 @@ test('an attached email is saved as one, and a link to a cloud is no file', asyn
   expect(response.headers.get('content-disposition')).toMatch(/^attachment; filename="Re_ Your order_\.eml"/);
 });
 
+test('a file whose kind makes no sense is a download like any other', async () => {
+  const odd = files.find(({ name }) => name === 'odd')!;
+  for (const contentType of ['image/png\r\nset-cookie: a=b', 'image/png, text/html', 'text/html;image/png', '', null, 'IMAGE/SVG+XML']) {
+    interfere(async (url, _, answer) => {
+      const response = await answer();
+      return url.includes('/attachments/') && url.includes('$select') ? Response.json({ ...(await response.json()), contentType }) : response;
+    });
+    const response = await alex.send('GET', odd.url);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment;/);
+    expect(response.headers.has('set-cookie')).toBe(false);
+    expect(await response.text()).toBe('content');
+  }
+});
+
 test('if Outlook does not like the short question, the long one is asked', async () => {
   interfere(async (url, _, answer) =>
     url.includes('fileAttachment') ? Response.json({ error: { code: 'BadRequest' } }, { status: 400 }) : answer(),
@@ -131,10 +148,15 @@ test('files that are not there, or not mine, are not found', async () => {
   const { url } = files[0]!;
   const id = /messages\/([^/]+)/.exec(url)![1]!;
   const missing = files[0]!.id.replace(/^AAk/, 'AAx');
-  for (const attachment of [missing, 'x', '..', 'a%2F..%2F..%2Fme', '%00', 'x'.repeat(2000)]) {
+  for (const attachment of [missing, 'x', 'a%2F..%2F..%2Fme', '%00', 'x'.repeat(2000)]) {
     expect(await alex.get(`/api/messages/${id}/attachments/${attachment}`)).toMatchObject({ status: 404, body: { error: { code: 'not-found' } } });
   }
   const before = calls();
+  // A browser works these out before it asks, so they are tried on the code itself. Outlook never hears of them.
+  const { user } = (await alex.get<Me>('/api/me?today=2026-11-20')).body;
+  for (const attachment of ['..', '.', '', '../../me', 'a?b', 'a#b', 'a b']) {
+    await expect(sendAttachment(user.id, id, attachment)).rejects.toMatchObject({ code: 'not-found' });
+  }
   expect(await sam.get(url)).toMatchObject({ status: 404, body: { error: { code: 'not-found' } } });
   expect(await world.browser().get(url)).toMatchObject({ status: 401 });
   expect(calls()).toBe(before);

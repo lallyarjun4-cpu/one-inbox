@@ -3,7 +3,8 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Me } from '../../lib/types.ts';
 import { db } from '../../lib/server/db.ts';
-import { advert, ALEX, find, interfere, JO, leaveAlone, letters, list, NOON, subjects, sync, syncAll } from './message-samples.ts';
+import { syncPerson } from '../../lib/server/sync.ts';
+import { advert, ALEX, find, interfere, JO, leaveAlone, letters, list, listAll, NOON, subjects, sync, syncAll } from './message-samples.ts';
 import { startWorld, type Browser, type World } from './world.ts';
 
 let world: World;
@@ -66,6 +67,32 @@ test('odd emails are kept as well as they can be', async () => {
   expect(nobody).toMatchObject({ from: { name: 'Unknown sender', address: '' }, isRead: true, receivedAt: new Date(NOON - 6000).toISOString() });
   expect(family).toMatchObject({ subject: 'Picnic 👨‍👩‍👧 on Sunday', from: { name: 'Family 👨‍👩‍👧' } });
   expect(noisy).not.toHaveBeenCalled();
+});
+
+test('something else where text belongs does no harm', async () => {
+  await start(letters(60));
+  const { user } = (await alex.get<Me>('/api/me?today=2026-11-20')).body;
+  const nonsense = [null, 7, 'words', [], { id: 8, subject: 'No id' }, { id: 'a\0b', subject: 'Not an id' }, { id: '', subject: 'Empty id' }];
+  interfere(async (url, _, answer) => {
+    const response = await answer();
+    if (!/\/messages(\/delta)?\?/.test(url) || !response.ok) return response;
+    const page = await response.json();
+    page.value.unshift(...nonsense);
+    const letter = (number: number) => page.value.find((email: any) => email?.subject === `Letter ${number}`) ?? {};
+    Object.assign(letter(1), { subject: 42, bodyPreview: { a: 1 }, body: 'just this', from: 'Jo', sender: { emailAddress: { name: [], address: 5 } } });
+    Object.assign(letter(2), { body: { contentType: 3, content: ['x'] }, receivedDateTime: {}, sentDateTime: 12, isRead: 1, hasAttachments: 'yes' });
+    return Response.json(page);
+  });
+  await syncPerson(user.id, 5); // a page or so, then the newest ones are asked for as well
+  expect(await syncAll(alex)).toMatchObject([{ state: 'done' }]);
+  const messages = await listAll(alex, 'box=all');
+  expect(messages).toHaveLength(60);
+  expect(messages.find(({ subject }) => subject === '(no subject)')).toMatchObject({ from: { name: 'Unknown sender', address: '' }, preview: '', receivedAt: new Date(NOON).toISOString() });
+  expect(messages.find(({ subject }) => subject === 'Letter 2')).toMatchObject({ isRead: false, hasAttachments: false });
+
+  const { id } = messages.find(({ subject }) => subject === 'Letter 3')!;
+  interfere(async () => Response.json({ body: { contentType: {}, content: 9 }, toRecipients: 'everybody', ccRecipients: [null, 4, { emailAddress: { address: 6 } }], webLink: 1 }));
+  expect(await alex.get(`/api/messages/${id}`)).toMatchObject({ status: 200, body: { html: '', to: [], cc: [], attachments: [], outlookUrl: null } });
 });
 
 test('an email the database will not take is left out, and the rest go through', async () => {
@@ -179,6 +206,44 @@ test.each([
   expect(accounts).toMatchObject([{ state }]);
   expect(starts.length > 0).toBe(state === 'done');
   expect(await list(alex)).toHaveLength(3);
+});
+
+test('a saved place that never works again is left after an hour, for a way round it', async () => {
+  await start(letters(3));
+  await syncAll(alex);
+  world.microsoft.deliver(ALEX, { from: JO, subject: 'New', receivedAt: new Date(NOON + 1000) });
+  const dead = world.microsoft.requests.length;
+  let broken = '';
+  interfere(async (url, _, answer) => {
+    // The first saved place we use is the one that is broken from now on.
+    if (url.includes('$deltatoken')) broken ||= url;
+    return url === broken ? new Response('', { status: 500 }) : answer();
+  });
+  expect(await sync(alex)).toMatchObject({ more: false, accounts: [{ state: 'error' }] });
+  expect(await sync(alex)).toMatchObject({ more: false, accounts: [{ state: 'error' }] });
+  expect(world.microsoft.requests).toHaveLength(dead); // it could be over in a minute, so nothing drastic yet
+  expect(await list(alex)).toHaveLength(3);
+
+  await db.query(`update one_inbox.accounts set synced_at = now() - interval '61 minutes'`);
+  expect(await syncAll(alex)).toMatchObject([{ state: 'done' }]);
+  expect(await subjects(alex)).toEqual(['New', 'Letter 1', 'Letter 2', 'Letter 3']);
+  expect(await account()).toMatchObject({ status: 'ok', problem: null });
+});
+
+test('when all of Outlook is down for hours, the saved place is kept', async () => {
+  await start(letters(3));
+  await syncAll(alex);
+  const places = () => db.query('select sync_link, sync_loading, sync_round from one_inbox.accounts');
+  const before = await places();
+  await db.query(`update one_inbox.accounts set synced_at = now() - interval '5 hours'`);
+  interfere(async (url, _, answer) => (url.includes('/v1.0/') ? new Response('', { status: 502 }) : answer()));
+  for (let turn = 0; turn < 2; turn++) expect(await sync(alex)).toMatchObject({ more: false, accounts: [{ state: 'error' }] });
+  expect(await account()).toMatchObject({ status: 'error', problem: 'Outlook is not answering properly right now.' });
+  expect(await places()).toEqual(before);
+  leaveAlone();
+  world.microsoft.deliver(ALEX, { from: JO, subject: 'New', receivedAt: new Date(NOON + 1000) });
+  expect(await sync(alex)).toMatchObject({ accounts: [{ state: 'done', added: 1 }] });
+  expect(await account()).toMatchObject({ status: 'ok', problem: null });
 });
 
 test('a check under way does not undo what somebody does meanwhile', async () => {

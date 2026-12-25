@@ -7,8 +7,8 @@ import { filesIn, listFiles } from './attachments.ts';
 import { db } from './db.ts';
 import { graph, idInPath } from './graph.ts';
 import { Problem } from './http.ts';
-import type { OutlookEmail, OutlookPerson } from './sorting.ts';
-import { isUuid, oneLine, searchWords, storable } from './text.ts';
+import { isPlain, type OutlookEmail, type OutlookPerson } from './sorting.ts';
+import { asText, isUuid, oneLine, searchWords, storable } from './text.ts';
 
 export interface MessageRow {
   id: string;
@@ -77,14 +77,14 @@ export async function readMessage(userId: string, id: string): Promise<MessageDe
     outlook.call<OpenedEmail>(`/me/messages/${idInPath(row.outlook_id)}?$select=body,toRecipients,ccRecipients,webLink,hasAttachments`),
     row.has_attachments ? listFiles(outlook, row.outlook_id) : null,
   ]);
-  const content = email.body?.content ?? '';
+  const content = asText(email.body?.content);
   // Outlook doesn't count pictures inside the email as attachments, so those have to be looked for.
   const files = listed ?? (email.hasAttachments || /\bcid:/i.test(content) ? await listFiles(outlook, row.outlook_id) : []);
   return {
     ...toSummary(row),
-    to: (email.toRecipients ?? []).map(toPerson).filter((person) => person !== null),
-    cc: (email.ccRecipients ?? []).map(toPerson).filter((person) => person !== null),
-    html: email.body?.contentType?.toLowerCase() === 'text' ? textToHtml(content) : content,
+    to: toPeople(email.toRecipients),
+    cc: toPeople(email.ccRecipients),
+    html: isPlain(email) ? textToHtml(content) : content,
     attachments: filesIn(row.id, files, content),
     outlookUrl: webAddress(email.webLink),
     why: row.why,
@@ -107,9 +107,13 @@ function toSummary(row: MessageRow): MessageSummary {
   };
 }
 
+function toPeople(people: OutlookPerson[] | null | undefined): Person[] {
+  return Array.isArray(people) ? people.map(toPerson).filter((person) => person !== null) : [];
+}
+
 function toPerson(person: OutlookPerson): Person | null {
-  const address = oneLine(person?.emailAddress?.address ?? '', 320).toLowerCase();
-  const name = oneLine(person?.emailAddress?.name ?? '', 200) || address;
+  const address = oneLine(person?.emailAddress?.address, 320).toLowerCase();
+  const name = oneLine(person?.emailAddress?.name, 200) || address;
   return name ? { name, address } : null;
 }
 

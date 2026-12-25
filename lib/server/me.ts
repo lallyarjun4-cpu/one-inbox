@@ -53,5 +53,11 @@ export async function changeSettings(userId: string, changes: Record<string, unk
 
 /** Everything about them goes at once: mailboxes, mail, codes, settings, and being logged in anywhere. */
 export async function deletePerson(userId: string): Promise<void> {
-  await db.query('delete from one_inbox.users where id = $1', [userId]);
+  // `adding` only knows their number at Discord: people can press "Add email" there before they have ever
+  // been here. So it doesn't go by itself, like the rest.
+  await db.query(
+    `with person as (delete from one_inbox.users where id = $1 returning discord_id)
+     delete from one_inbox.adding where discord_id in (select discord_id from person)`,
+    [userId],
+  );
 }

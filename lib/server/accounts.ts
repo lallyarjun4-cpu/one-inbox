@@ -11,7 +11,7 @@ import { sealTokens } from './tokens.ts';
 const COLORS = 12;
 const LONGEST_NAME = 40;
 
-/** A row of one_inbox.accounts, see schema.ts. */
+/** A row of one_inbox.accounts, see schema.ts. Without the locks: those are for inbox.ts and session.ts. */
 export interface AccountRow {
   id: string;
   user_id: string;
@@ -27,9 +27,6 @@ export interface AccountRow {
   sync_link: string | null;
   sync_loading: boolean;
   sync_round: number;
-  lock_id: string | null;
-  lock_until: Date | null;
-  wait_until: Date | null;
   created_at: Date;
 }
 

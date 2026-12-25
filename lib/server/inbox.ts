@@ -20,6 +20,7 @@ export interface Mailbox {
   round: number;
   asked: Date; // the database's time just before the next question to Outlook
   newest: string[]; // fetched directly in this check, which can be ahead of Outlook's own list of changes
+  stuck: boolean; // nothing but failures for over an hour
 }
 
 /** Somebody else is checking this mailbox now, or it was disconnected or started again meanwhile. */
@@ -27,6 +28,12 @@ export class LostLock extends Error {}
 
 const DOUBT = 2 * 60_000;
 const MOST_LOOKUPS = 3;
+const LOOKUP_TIME = 10_000;
+
+/** Microsoft's ids are plain letters, digits and a few signs. The database can't look for just anything. */
+export function hasId(email: OutlookEmail | null): email is OutlookEmail {
+  return typeof email?.id === 'string' && /^[\x21-\x7E]+$/.test(email.id);
+}
 
 /** What Outlook said about one email. Null: it is not in the Inbox. */
 interface Word {
@@ -45,19 +52,17 @@ class Doubtful extends Error {
 
 export async function lockMailbox(accountId: string): Promise<Mailbox | null> {
   const lock = randomUUID();
-  const [row] = await db.query<{ user_id: string; sync_link: string | null; sync_loading: boolean; sync_round: number; now: Date }>(
+  const [row] = await db.query<{ user_id: string; sync_link: string | null; sync_loading: boolean; sync_round: number; now: Date; stuck: boolean }>(
     `update one_inbox.accounts set lock_id = $2, lock_until = now() + interval '90 seconds'
      where id = $1 and status <> 'reconnect' and (lock_id is null or lock_until < now())
        and (wait_until is null or wait_until <= now())
-     returning user_id, sync_link, sync_loading, sync_round, now() as now`,
+     returning user_id, sync_link, sync_loading, sync_round, now() as now,
+       status = 'error' and coalesce(synced_at, created_at) < now() - interval '1 hour' as stuck`,
     [accountId, lock],
   );
-  return row
-    ? {
-        id: accountId, userId: row.user_id, lock, link: row.sync_link, loading: row.sync_loading, round: row.sync_round,
-        asked: row.now, newest: [],
-      }
-    : null;
+  if (!row) return null;
+  const { user_id: userId, sync_link: link, sync_loading: loading, sync_round: round, now: asked, stuck } = row;
+  return { id: accountId, userId, lock, link, loading, round, asked, newest: [], stuck };
 }
 
 /** Outlook has forgotten where we were. The emails stay; whatever is not seen again by the end goes. */
@@ -92,8 +97,7 @@ export async function save(
 ): Promise<number> {
   const words = new Map<string, Word | null>(); // null: Outlook contradicts itself
   const since = new Date(mailbox.asked.getTime() - DOUBT);
-  for (const email of emails) {
-    if (!email || typeof email.id !== 'string' || !email.id) continue;
+  for (const email of emails.filter(hasId)) {
     const before = words.get(email.id);
     if (before === undefined) {
       const whole = 'body' in email && 'receivedDateTime' in email;
@@ -183,7 +187,8 @@ async function write(
       whole.push({ ...email, outlook_id: id, received_at: email.received_at ?? row?.received_at.toISOString() ?? null });
       if (!row) added++;
     } else {
-      changes.push({ outlook_id: id, is_read: isRead(word.email), has_attachments: word.email.hasAttachments ?? null });
+      const { hasAttachments } = word.email;
+      changes.push({ outlook_id: id, is_read: isRead(word.email), has_attachments: typeof hasAttachments === 'boolean' ? hasAttachments : null });
     }
   }
   if (step.finished) doubts.push(...(await newButUnseen(tx, mailbox, step.round, words)));
@@ -310,7 +315,7 @@ async function lookUp(outlook: Outlook, ids: string[], words: Map<string, Word |
     const [folder, ...answers] = await outlook.batch([
       { method: 'GET', path: '/me/mailFolders/inbox?$select=id' },
       ...some.map((id) => ({ method: 'GET' as const, path: `/me/messages/${idInPath(id)}?$select=${FIELDS},parentFolderId` })),
-    ]);
+    ], Date.now() + LOOKUP_TIME);
     if (folder!.problem) throw folder!.problem;
     answers.forEach(({ value, problem }, index) => {
       const id = some[index]!;

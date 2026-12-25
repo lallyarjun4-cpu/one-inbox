@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { hash } from '../../lib/server/crypto.ts';
 import { db } from '../../lib/server/db.ts';
 import { leaveForDiscord } from '../../lib/server/login.ts';
-import { currentPerson, endSession, startSession } from '../../lib/server/session.ts';
+import { currentPerson, endSession, requireOwner, startSession } from '../../lib/server/session.ts';
 import { visit, withSettings } from './auth-helpers.ts';
 import { startWorld, type Browser, type World } from './world.ts';
 
@@ -130,12 +130,13 @@ test('several requests at once ask Discord once', async () => {
 
 test('whoever left the server is logged out everywhere, but nothing of theirs is deleted', async () => {
   const laptop = await world.member('alex.left');
-  const phone = world.browser();
-  await phone.logIn(laptop.person!);
   const other = await world.member('billie.stays');
   const { user_id } = (await row(laptop))!;
   await away(laptop, '2 days');
   await away(other, '2 days');
+  // Used today, so nobody would ask Discord about this one yet.
+  const phone = world.browser();
+  await phone.logIn(laptop.person!);
   world.discord.setMember(laptop.person!.id, false);
 
   const { status, body } = await laptop.get('/api/me');
@@ -235,4 +236,20 @@ test('leaving for Discord while logged in changes nothing yet', async () => {
   const alex = await world.member('alex.curious');
   await visit(alex, '/api/auth/discord');
   expect((await alex.get('/api/me')).status).toBe(200);
+});
+
+test('some things are only for the owner of the Discord app', async () => {
+  const from = (browser: Browser) => new Request('http://localhost:3000/', { headers: { host: 'localhost:3000', cookie: `one-inbox=${browser.cookies.get('one-inbox') ?? ''}` } });
+  const robin = world.browser();
+  await robin.logIn(world.discord.owner);
+  await expect(requireOwner(from(robin))).resolves.toBeUndefined();
+  await expect(requireOwner(from(await world.member('alex.not.owner')))).rejects.toMatchObject({ code: 'forbidden' });
+  await expect(requireOwner(from(world.browser()))).rejects.toMatchObject({ code: 'signed-out' });
+
+  // A team can own an app too. Then all of its members do.
+  const billie = await world.member('billie.in.the.team');
+  await db.query('update one_inbox.site set owner_ids = $1', [['1234567890', billie.person!.id]]);
+  await expect(requireOwner(from(billie))).resolves.toBeUndefined();
+  await expect(requireOwner(from(robin))).rejects.toMatchObject({ code: 'forbidden' });
+  await db.query('update one_inbox.site set owner_ids = $1', [[world.discord.owner.id]]);
 });

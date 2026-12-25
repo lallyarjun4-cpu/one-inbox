@@ -4,10 +4,26 @@ import type { Connection } from './db.ts';
 
 const STEPS: string[] = [
   `
+  -- One row: this site's Discord app, and where in Discord it lives.
+  create table one_inbox.site (
+    only_one boolean primary key default true check (only_one),
+    token_hash text not null,                    -- the bot token the next three were read with
+    app_id text not null,
+    public_key text not null,
+    owner_ids text[] not null,                   -- who may type /setup
+    server_id text,
+    server_name text,
+    channel_id text,
+    endpoint text,                               -- the address Discord sends button presses to
+    updated_at timestamptz not null default now()
+  );
+
   create table one_inbox.users (
     id uuid primary key default gen_random_uuid(),
-    name text,
+    discord_id text not null unique,
+    name text not null,
     show_pictures boolean not null default false,
+    seen_at timestamptz not null default now(),  -- kept to the day, see session.ts
     created_at timestamptz not null default now()
   );
 
@@ -111,7 +127,18 @@ const STEPS: string[] = [
     primary key (user_id, address)
   );
 
+  -- Codes posted in the Discord channel, so the same one isn't posted twice.
+  create table one_inbox.shares (
+    store_key text not null,
+    code_key text not null,
+    user_id uuid references one_inbox.users (id) on delete set null,
+    shared_at timestamptz not null default now(),
+    primary key (store_key, code_key)
+  );
+
   -- No policies on purpose: only the site's own connection can read any of this.
+  alter table one_inbox.site enable row level security;
+  alter table one_inbox.shares enable row level security;
   alter table one_inbox.users enable row level security;
   alter table one_inbox.sessions enable row level security;
   alter table one_inbox.accounts enable row level security;

@@ -1,0 +1,151 @@
+// Promo codes. One line per store and code, however many emails and mailboxes it came in.
+
+import type { Offer, OfferQuery, OfferStatus } from '../types.ts';
+import { db } from './db.ts';
+import { Problem } from './http.ts';
+import { searchWords } from './text.ts';
+
+// Every code of one person ($1). The newest email decides the headline, link and last day.
+const CODES = `
+  with sent as (
+    select o.store_key, o.code_key,
+      max(o.received_at) as received_at,
+      (array_agg(o.message_id order by o.received_at desc, o.message_id))[1] as message_id,
+      array_agg(o.account_id order by o.received_at desc, o.message_id) as account_ids,
+      (array_agg(o.expires_on order by o.received_at desc, o.message_id)
+        filter (where o.expires_on is not null))[1] as known_last_day
+    from one_inbox.offers o
+    -- Emails archived from here still count, deleted ones don't.
+    join one_inbox.messages m on m.id = o.message_id and m.place <> 'trash'
+    where o.user_id = $1
+    group by o.store_key, o.code_key
+  ),
+  codes as (
+    select s.*, n.store, n.code, n.headline, n.url, m.subject,
+      -- The newest email often leaves out the last day an earlier one gave. A last day that had already
+      -- gone by when the newest email came is dropped: the store is offering the code again.
+      coalesce(n.expires_on, case
+        when s.known_last_day >= (s.received_at at time zone 'UTC')::date then s.known_last_day
+      end) as expires_on,
+      coalesce(k.status, 'active') as status
+    from sent s
+    join one_inbox.offers n on n.message_id = s.message_id and n.code_key = s.code_key
+    join one_inbox.messages m on m.id = s.message_id
+    left join one_inbox.code_marks k
+      on k.user_id = $1 and k.store_key = s.store_key and k.code_key = s.code_key
+  )`;
+
+const COLUMNS = `store_key, code_key, message_id, account_ids, store, code, headline,
+  expires_on::text as expires_on, url, subject, received_at, status`;
+
+// Can still be used on the person's own date ($2). With no last day, a code counts for 90 days.
+const USABLE = `(status = 'active' and case
+  when expires_on is null then received_at >= (($2::date - 90)::timestamp at time zone 'UTC')
+  else expires_on >= $2::date
+end)`;
+
+interface CodeRow {
+  store_key: string;
+  code_key: string;
+  message_id: string;
+  account_ids: string[];
+  store: string;
+  code: string;
+  headline: string;
+  expires_on: string | null;
+  url: string | null;
+  subject: string;
+  received_at: Date;
+  status: OfferStatus;
+}
+
+export async function listOffers(userId: string, query: OfferQuery): Promise<Offer[]> {
+  const past = query.show === 'past';
+  const rows = await db.query<CodeRow>(
+    `${CODES}
+     select ${COLUMNS} from codes
+     where status <> 'hidden' and ${USABLE} = $3
+       and ($4::uuid is null or $4::uuid = any(account_ids))
+       and not exists (
+         select from unnest($5::text[]) word
+         where strpos(lower(concat_ws(' ', store, code, headline, subject)), word) = 0
+       )
+     order by ${past ? '' : 'expires_on nulls last,'} received_at desc, store_key, code_key`,
+    [userId, checkDay(query.today), !past, query.accountId ?? null, searchWords(query.q)],
+  );
+  return rows.map(toOffer);
+}
+
+/** How many codes can still be used. The same ones the list shows. */
+export async function countCodes(userId: string, today: string): Promise<number> {
+  const [row] = await db.query<{ codes: number }>(
+    `${CODES} select count(*)::int as codes from codes where ${USABLE}`,
+    [userId, checkDay(today)],
+  );
+  return row?.codes ?? 0;
+}
+
+/** Remembers that a code was used or removed, or forgets it again ('active'). */
+export async function markOffer(userId: string, id: string, status: OfferStatus): Promise<Offer> {
+  const [storeKey, codeKey] = readId(id);
+  const [row] = await db.query<CodeRow>(
+    `${CODES} select ${COLUMNS} from codes where store_key = $2 and code_key = $3`,
+    [userId, storeKey, codeKey],
+  );
+  if (!row) throw gone();
+  if (status === 'active') {
+    await db.query('delete from one_inbox.code_marks where user_id = $1 and store_key = $2 and code_key = $3', [
+      userId,
+      storeKey,
+      codeKey,
+    ]);
+  } else {
+    await db.query(
+      `insert into one_inbox.code_marks (user_id, store_key, code_key, status) values ($1, $2, $3, $4)
+       on conflict (user_id, store_key, code_key) do update set status = excluded.status, marked_at = now()`,
+      [userId, storeKey, codeKey, status],
+    );
+  }
+  return toOffer({ ...row, status });
+}
+
+function toOffer(row: CodeRow): Offer {
+  return {
+    id: makeId(row.store_key, row.code_key),
+    messageId: row.message_id,
+    accountIds: [...new Set(row.account_ids)],
+    store: row.store,
+    code: row.code,
+    headline: row.headline,
+    expiresOn: row.expires_on,
+    url: row.url,
+    subject: row.subject,
+    receivedAt: row.received_at.toISOString(),
+    status: row.status,
+  };
+}
+
+// The id is the store and the code themselves, so it stays the same whichever email is the newest.
+function makeId(storeKey: string, codeKey: string): string {
+  return Buffer.from(`${storeKey}\n${codeKey}`).toString('base64url');
+}
+
+function readId(id: string): [string, string] {
+  const parts = Buffer.from(id, 'base64url').toString().split('\n');
+  const [storeKey, codeKey] = parts;
+  if (parts.length !== 2 || !storeKey || !codeKey || makeId(storeKey, codeKey) !== id || id.length > 2000) throw gone();
+  if (storeKey.includes('\0') || codeKey.includes('\0')) throw gone();
+  return [storeKey, codeKey];
+}
+
+function gone(): Problem {
+  return new Problem('not-found', 'That code is not here any more.');
+}
+
+function checkDay(day: string): string {
+  const date = /^20\d\d-\d\d-\d\d$/.test(day) ? new Date(`${day}T00:00:00Z`) : null;
+  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+    throw new Problem('bad-request', 'That date could not be read.');
+  }
+  return day;
+}

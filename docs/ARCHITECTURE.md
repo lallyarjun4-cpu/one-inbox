@@ -1,8 +1,9 @@
 # How One Inbox works
 
-One Inbox connects any number of Outlook mailboxes (Outlook.com, Hotmail, Live, Microsoft 365) and
-shows them as one inbox. Emails that are selling something are sorted into a second inbox, Promos,
-and every promo code found in any email is listed there ready to copy.
+One Inbox is for the members of a Discord server. Each member logs in with Discord, connects any number
+of their own Outlook mailboxes (Outlook.com, Hotmail, Live, Microsoft 365) and sees them as one inbox.
+Emails that are selling something are sorted into a second inbox, Promos, and every promo code found in
+any email is listed there ready to copy. Nobody can see anybody else's mail.
 
 - Next.js 16 (App Router), React 19, TypeScript, Postgres. Hosted on Vercel.
 - `lib/types.ts` is the contract between server, screens and demo. `lib/promo/types.ts` is the
@@ -14,11 +15,11 @@ and every promo code found in any email is listed there ready to copy.
 | Path | What it is |
 |---|---|
 | `lib/promo/` | The promo finder. Pure functions, no Node or browser features, runs in both |
-| `lib/server/` | Database, Microsoft sign-in, Outlook, syncing. Server only |
+| `lib/server/` | Database, Discord, Microsoft sign-in, Outlook, syncing. Server only |
 | `app/api/` | Thin route handlers over `lib/server` |
 | `app/`, `components/`, `lib/client/` | The screens |
 | `lib/demo/` | The demo: made-up mail and an in-browser stand-in for `/api` |
-| `tests/fake-microsoft/` | A pretend Microsoft (sign-in and Outlook) for tests, written from Microsoft's docs |
+| `tests/fake-microsoft/`, `tests/fake-discord/` | A pretend Microsoft and Discord for tests, written from their own docs |
 | `tests/` | `promo/`, `server/`, `e2e/` |
 
 ## Settings (environment variables)
@@ -28,11 +29,12 @@ and every promo code found in any email is listed there ready to copy.
 | `MICROSOFT_CLIENT_ID` | yes | From the Microsoft app page |
 | `MICROSOFT_CLIENT_SECRET` | yes | From the Microsoft app page. Lasts 24 months at most |
 | `DATABASE_URL` | yes | Postgres address. `POSTGRES_URL` is used when this is missing. `pglite:<folder>` or `pglite:memory` uses the built-in test database |
+| `DISCORD_BOT_TOKEN` | yes | From the Discord app page. The app's id and public key are read from Discord with it |
+| `DISCORD_CLIENT_SECRET` | yes | From the Discord app page |
 | `APP_SECRET` | yes | At least 32 random characters. Locks the saved Microsoft tokens |
 | `CRON_SECRET` | no | Protects the daily check. Vercel sends it as `Authorization: Bearer ...` |
-| `OPEN_SIGNUPS` | no | `true` lets anybody start their own inbox here. Otherwise the first person to sign in owns the site |
-| `APP_URL` | no | The site's address. Worked out from the request when missing |
-| `MICROSOFT_LOGIN_BASE`, `MICROSOFT_GRAPH_BASE` | no | Tests only. Default `https://login.microsoftonline.com` and `https://graph.microsoft.com` |
+| `APP_URL` | no | The site's address. Worked out from the request, or from Vercel, when missing |
+| `MICROSOFT_LOGIN_BASE`, `MICROSOFT_GRAPH_BASE`, `DISCORD_BASE` | no | Tests only. Default `https://login.microsoftonline.com`, `https://graph.microsoft.com` and `https://discord.com` |
 
 With `NODE_ENV` other than `production` and no `DATABASE_URL`, use `pglite:.data/db`.
 
@@ -43,15 +45,21 @@ internet, this one is not). Row level security is switched on for every table wi
 only the server's own connection can read them. The app creates and updates its tables by itself the
 first time it runs, under an advisory lock, so there is no SQL to paste.
 
-Tables: `users`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`, `sessions`.
+Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`,
+`shares`.
 
-- `accounts.ms_key` is `<tenant id>.<object id>` from the ID token and is unique. People are
+- `site` has one row: the Discord app, the server whose members can log in, and the channel codes are
+  shared in.
+- `users.discord_id` says who somebody is.
+- `accounts.ms_key` is `<tenant id>.<object id>` from the ID token and is unique. Mailboxes are
   recognised by this and never by email address (an address can be faked by another organisation).
 - Tokens are stored encrypted (AES-256-GCM, key derived from `APP_SECRET`, bound to the account id).
 - Email bodies are never stored. For each email: sender, subject, first lines, time, read or not,
   which box, and what the promo finder found. Bodies are fetched from Outlook when an email is opened.
 - `code_marks` remembers "used" and "remove" per person, store and code, so a rescan or the same code
   in a new email does not bring it back.
+- Somebody who has not opened the site or used the bot for 90 days (`users.seen_at`) is deleted by the
+  daily check, with everything about them. Their mail in Outlook is untouched.
 
 ## Inside lib/server
 
@@ -62,10 +70,13 @@ Tables: `users`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`,
 | `http.ts` | `route(handler)`, `json(value)`, `Problem(code, message)`, `readBody(request)`, `siteOrigin(request)` |
 | `crypto.ts` | `seal(text, purpose)`, `unseal(sealed, purpose)`, `randomToken()`, `hash(text)`, `equal(a, b)` |
 | `session.ts` | `requirePerson(request): Promise<string>`: the id of the signed-in person, or a `signed-out` problem |
+| `discord.ts` | `discord(method, path, options)`: calls to Discord. `site()`: the `site` row. `isMember(discordId)` |
+| `login.ts` | Logging in with Discord |
+| `bot.ts`, `panel.ts`, `share.ts` | What the bot answers, what it posts, sharing a code in the channel |
 | `microsoft.ts` | Microsoft's sign-in pages: addresses, codes, refresh tokens |
 | `tokens.ts` | `accessToken(accountId, refused?): Promise<string>`: one that works now. Pass the one Outlook just refused to get a new one. A mailbox that must sign in again is marked, and a `reconnect` problem thrown |
 | `accounts.ts` | `listAccounts(userId): Promise<Account[]>`, `ownAccount(userId, accountId)`: the row, or `not-found` |
-| `setup.ts`, `pages.ts` | `setupStatus()`, and what the pages ask |
+| `setup.ts`, `pages.ts` | `setupStatus()`, `currentUser()`: what the pages ask |
 | `graph.ts` | `graph(accountId)`: calls to Outlook for one mailbox |
 | `sync.ts` | `syncPerson(userId)`, `syncEverybody()`, `startOver(accountId)` |
 | `messages.ts`, `actions.ts`, `reply.ts`, `attachments.ts` | listing, reading, moving and answering emails |
@@ -76,28 +87,66 @@ email here keeps its codes listed. Deleting it here, or taking it out of the Inb
 them. A check that was already under way when somebody pressed a button must not undo what they did
 (`messages.touched_at`).
 
-## Signing in
+## Logging in
 
-There is no separate password: signing in with any connected Outlook mailbox opens the inbox.
+People log in with Discord. There are no passwords here.
 
-1. `GET /api/auth/start?intent=signin|add|reconnect[&account=<id>]` makes state, nonce and a PKCE
-   verifier, keeps them in a sealed HttpOnly cookie for 10 minutes and sends the browser to Microsoft
-   (`/common/oauth2/v2.0/authorize`, `response_type=code`, `response_mode=query`,
-   `prompt=select_account`, S256). `reconnect` also sends `login_hint`. Scopes:
+1. `GET /api/auth/discord` makes state and a PKCE verifier, keeps them in a sealed HttpOnly cookie for
+   10 minutes and sends the browser to Discord (`/oauth2/authorize`, `response_type=code`,
+   `scope=identify`, `prompt=none`, S256).
+2. `GET /api/auth/discord/callback` checks state, swaps the code for a token, reads `/users/@me`, and
+   asks the bot whether that person is in the server (`isMember`). Not in it: `not-member`. The token
+   is not kept.
+3. The Discord id says who it is. The first time makes them an empty inbox.
+4. Back to `/`, or `/?problem=<SignInProblem>`.
+
+Until `/setup` has been typed in a server, only the owner of the Discord app can log in.
+
+Sessions are random tokens in an HttpOnly, SameSite=Lax cookie, stored hashed, 60 days, renewed at most
+once a day while used. Renewing asks the bot again: somebody who has left the server is signed out
+everywhere. (When Discord can't be reached they stay signed in, and it is asked the next time.) Every
+request that changes something must come from this site (Origin / Sec-Fetch-Site).
+
+`DELETE /api/me` deletes the person and everything about them, at once.
+
+## Connecting an Outlook mailbox
+
+The only way in is Microsoft's own page, where the owner of the mailbox signs in and says yes. On
+purpose there is no other: nothing here takes a mailbox password, a token from somewhere else, a list of
+accounts, or adds a mailbox for somebody.
+
+1. `GET /api/auth/microsoft[?account=<id>]`, signed in, makes state, nonce and a PKCE verifier in a
+   sealed cookie as above and sends the browser to Microsoft (`/common/oauth2/v2.0/authorize`,
+   `response_type=code`, `response_mode=query`, `prompt=select_account`, S256). With `account` (one that
+   needs signing in to again) also `login_hint`. Scopes:
    `openid profile email offline_access User.Read Mail.ReadWrite Mail.Send`.
-2. `GET /api/auth/callback` checks state, swaps the code for tokens, checks the ID token's `aud`,
-   `iss`, `exp`, `nonce`, reads `tid` and `oid`, reads `/me` and the inbox folder.
-3. Who is this?
-   - mailbox already connected: sign in as its owner (when adding while signed in as somebody else: `taken`)
-   - adding while signed in: connect it to the signed-in person. The person signed in now must be the
-     one who pressed the button
-   - nobody owns the site yet, or `OPEN_SIGNUPS=true`: new person, first mailbox
-   - otherwise: `private`
-4. Back to `/` with `?added=<account id>`, or `?problem=<SignInProblem>`.
+2. `GET /api/auth/microsoft/callback` checks state and that the same person is still signed in, swaps the
+   code for tokens, checks the ID token's `aud`, `iss`, `exp`, `nonce`, reads `tid` and `oid`, reads `/me`
+   and the inbox folder.
+3. A mailbox that is new here is connected to that person. One they already have gets its new tokens. One
+   that belongs to somebody else: `taken`.
+4. Back to `/?added=<account id>`, or `/?problem=<SignInProblem>`.
 
-Sessions are random tokens in an HttpOnly, SameSite=Lax cookie, stored hashed, 60 days, renewed while
-used. Every request that changes something must come from this site (Origin / Sec-Fetch-Site).
-Disconnecting the last mailbox deletes the person and frees the site.
+## The Discord bot
+
+A Discord app with a bot, no program running all the time: Discord sends what people press to
+`POST /api/discord`, signed (`X-Signature-Ed25519`, `X-Signature-Timestamp`; a wrong signature is a 401),
+and the answer has to be back within three seconds.
+
+- The site sets the app up by itself (`POST /api/discord/connect`, from the setup page): it registers
+  `/setup` and its own address with Discord.
+- `/setup`, typed by the owner of the Discord app in the channel where people should log in, makes that
+  the server and the channel, and posts the panel there: what this is, **Log in** (a link to the site),
+  **My codes** and **My inbox**.
+- **My codes** and **My inbox** answer only to the person who pressed (ephemeral messages): their codes,
+  their newest emails (sender, subject, time), which mailbox, the next and previous ten, and a link that
+  opens the email on the site. Email bodies are never sent to Discord. Somebody who hasn't logged in yet
+  gets the link to do so.
+- **Sharing a code** (`POST /api/offers/:id/share`) is always somebody's own choice, one code at a time.
+  The bot posts the store, the code, what it is for and its last day in the channel. Never the link in
+  the email: those are often personal.
+- Nothing from an email may ping anybody or format the message (`allowed_mentions: { parse: [] }`,
+  markdown escaped).
 
 ## Syncing
 
@@ -133,9 +182,10 @@ All answers are JSON in the shapes of `lib/types.ts`; failures are `ApiError`.
 | Call | Answer |
 |---|---|
 | `GET /api/me?today=YYYY-MM-DD` | `Me` |
+| `DELETE /api/me` | `{ ok: true }` deletes the person and everything about them, and signs out |
 | `PATCH /api/settings` `Partial<Settings>` | `Settings` |
 | `PATCH /api/accounts/:id` `{ nickname?: string or null, color?: number }` | `Account` |
-| `DELETE /api/accounts/:id` | `{ signedOut: boolean }` (true when it was the last one) |
+| `DELETE /api/accounts/:id` | `{ ok: true }` disconnects it and deletes its mail and codes here |
 | `POST /api/accounts/:id/rescan` | `{ ok: true }` starts loading that mailbox again from the top |
 | `GET /api/messages?box=&accountId=&unread=1&q=&cursor=&limit=` | `Page<MessageSummary>` newest first |
 | `GET /api/messages/:id` | `MessageDetail` |
@@ -144,8 +194,11 @@ All answers are JSON in the shapes of `lib/types.ts`; failures are `ApiError`.
 | `GET /api/messages/:id/attachments/:attachmentId` | the file |
 | `GET /api/offers?today=&show=&accountId=&q=` | `{ items: Offer[] }`: active ones ending soonest first, then the ones with no end date, newest first. past ones newest first |
 | `PATCH /api/offers/:id` `{ status: OfferStatus }` | `Offer` |
+| `POST /api/offers/:id/share` | `Offer`, once it is in the Discord channel |
 | `POST /api/sync` | `SyncResult` |
 | `POST /api/auth/signout` `{ everywhere?: boolean }` | `{ ok: true }` |
+| `POST /api/discord/connect` | `{ ok: true }` for the setup page, see above |
+| `POST /api/discord` | what Discord expects, see above |
 
 One code sent by one store to several mailboxes, or several times, is one `Offer`.
 

@@ -15,14 +15,18 @@ export interface Api {
   reply(id: string, text: string, all: boolean): Promise<void>;
   offers(query: Omit<OfferQuery, 'today'>): Promise<Offer[]>;
   markOffer(id: string, status: OfferStatus): Promise<Offer>;
+  /** Posts a code in the Discord channel. */
+  shareOffer(id: string): Promise<Offer>;
   sync(): Promise<SyncResult>;
   /** Connects one more mailbox, or signs in again to the one given. The real one leaves for Microsoft. */
   connect(accountId?: string): Promise<void>;
   updateAccount(id: string, change: { nickname?: string | null; color?: number }): Promise<Account>;
-  disconnect(id: string): Promise<{ signedOut: boolean }>;
+  disconnect(id: string): Promise<void>;
   rescan(id: string): Promise<void>;
   updateSettings(change: Partial<Settings>): Promise<Settings>;
   signOut(everywhere: boolean): Promise<void>;
+  /** Deletes the person and everything about them here. Outlook is not touched. */
+  deleteMe(): Promise<void>;
 }
 
 /** A call that did not work. The message can be shown as it is. */
@@ -51,17 +55,19 @@ export function webApi(): Api {
     reply: async (message, text, all) => void (await call('POST', `/api/messages/${id(message)}/reply`, { text, all })),
     offers: async (q) => (await call<{ items: Offer[] }>('GET', `/api/offers${query({ ...q, today: today() })}`)).items,
     markOffer: (offer, status) => call('PATCH', `/api/offers/${id(offer)}`, { status }),
+    shareOffer: (offer) => call('POST', `/api/offers/${id(offer)}/share`, {}),
     sync: () => call('POST', '/api/sync', {}),
     connect: async (accountId) => {
-      location.assign(`/api/auth/start${query({ intent: accountId ? 'reconnect' : 'add', account: accountId })}`);
+      location.assign(`/api/auth/microsoft${query({ account: accountId })}`);
       // The page is on its way out. Never finishing keeps the button busy until it is gone.
       await new Promise(() => undefined);
     },
     updateAccount: (account, change) => call('PATCH', `/api/accounts/${id(account)}`, change),
-    disconnect: (account) => call('DELETE', `/api/accounts/${id(account)}`),
+    disconnect: async (account) => void (await call('DELETE', `/api/accounts/${id(account)}`)),
     rescan: async (account) => void (await call('POST', `/api/accounts/${id(account)}/rescan`, {})),
     updateSettings: (change) => call('PATCH', '/api/settings', change),
     signOut: async (everywhere) => void (await call('POST', '/api/auth/signout', { everywhere })),
+    deleteMe: async () => void (await call('DELETE', '/api/me')),
   };
 }
 

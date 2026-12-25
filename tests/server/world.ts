@@ -1,9 +1,9 @@
-// A little world for server tests: a pretend Microsoft, an empty database, and browsers with cookies.
-// Requests go straight to the route handlers in app/api. Nothing needs starting first.
+// A little world for server tests: a pretend Discord and Microsoft, an empty database, and browsers with
+// cookies. Requests go straight to the route handlers in app/api. Nothing needs starting first.
 //
 //   const world = await startWorld([{ email: 'alex@outlook.example', name: 'Alex Morgan', emails: [...] }]);
-//   const alex = world.browser();
-//   await alex.signIn('alex@outlook.example');
+//   const alex = await world.member('alex');              // in the Discord server, and logged in
+//   await alex.addMailbox('alex@outlook.example');        // the whole trip to Microsoft
 //   await alex.post('/api/sync');
 //   const { body } = await alex.get<Page<MessageSummary>>('/api/messages?box=inbox');
 //   await world.close();
@@ -11,21 +11,34 @@
 // To run against real Postgres: TEST_DATABASE_URL=postgres://... npx vitest run tests/server --no-file-parallelism
 
 /// <reference types="vite/client" />
+import { startFakeDiscord, type FakeDiscord, type FakePerson, type Interaction } from '../fake-discord/index.ts';
+import { checkMessage, type Message } from '../fake-discord/message.ts';
 import { startFakeMicrosoft } from '../fake-microsoft/index.ts';
 import type { FakeMailbox, FakeMicrosoft } from '../fake-microsoft/types.ts';
+import { hash } from '../../lib/server/crypto.ts';
 import { closeDatabase, db } from '../../lib/server/db.ts';
 
 export const SITE = 'http://localhost:3000';
 
 export interface World {
   microsoft: FakeMicrosoft;
+  discord: FakeDiscord;
   /** A fresh browser with no cookies. */
   browser(): Browser;
+  /** The browser of somebody in the Discord server who has just logged in. */
+  member(username: string): Promise<Browser>;
+  /** Sends the site what Discord sends when somebody presses something, and checks that Discord would
+   *  accept the answer: world.press(world.discord.press(person, 'codes')). */
+  press(interaction: Interaction): Promise<{ type: number; data: Message; onlyForThem: boolean }>;
   close(): Promise<void>;
 }
 
 export async function startWorld(mailboxes: FakeMailbox[] = [], settings: Record<string, string> = {}): Promise<World> {
-  const microsoft = await startFakeMicrosoft({ redirectUris: [`${SITE}/api/auth/callback`] });
+  const microsoft = await startFakeMicrosoft({ redirectUris: [`${SITE}/api/auth/microsoft/callback`] });
+  const discord = await startFakeDiscord({
+    redirectUris: [`${SITE}/api/auth/discord/callback`],
+    reach: (url, init) => new Browser(microsoft, discord).send(init.method, new URL(url).pathname, { headers: { origin: '', ...init.headers }, body: init.body }),
+  });
   for (const mailbox of mailboxes) microsoft.addMailbox(mailbox);
 
   const before = { ...process.env };
@@ -36,6 +49,9 @@ export async function startWorld(mailboxes: FakeMailbox[] = [], settings: Record
     MICROSOFT_CLIENT_SECRET: microsoft.clientSecret,
     MICROSOFT_LOGIN_BASE: microsoft.origin,
     MICROSOFT_GRAPH_BASE: microsoft.origin,
+    DISCORD_BOT_TOKEN: discord.botToken,
+    DISCORD_CLIENT_SECRET: discord.clientSecret,
+    DISCORD_BASE: discord.origin,
     ...settings,
   });
   await closeDatabase();
@@ -43,13 +59,35 @@ export async function startWorld(mailboxes: FakeMailbox[] = [], settings: Record
     await db.query('drop schema if exists one_inbox cascade');
     await closeDatabase();
   }
+  // As if /setup had been typed in the server. Tests of the setup itself empty this table first.
+  await db.query(
+    `insert into one_inbox.site (token_hash, app_id, public_key, owner_ids, server_id, server_name, channel_id)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [hash(discord.botToken), discord.appId, discord.publicKey, [discord.owner.id], discord.serverId, discord.serverName, discord.channelId],
+  );
 
   return {
     microsoft,
-    browser: () => new Browser(microsoft),
+    discord,
+    browser: () => new Browser(microsoft, discord),
+    async member(username) {
+      const browser = new Browser(microsoft, discord);
+      const end = await browser.logIn(discord.addPerson({ username }));
+      if (end.search) throw new Error(`Logging in ended at ${end}`);
+      return browser;
+    },
+    async press({ headers, body }) {
+      const response = await new Browser(microsoft, discord).send('POST', '/api/discord', { headers: { origin: '', ...headers }, body });
+      if (response.status !== 200) throw new Error(`Discord got a ${response.status}: ${await response.text()}`);
+      const { type, data = {} } = (await response.json()) as { type: number; data?: Message };
+      const problem = type === 4 || type === 7 ? checkMessage(data) : null;
+      if (problem) throw new Error(`Discord would refuse this answer: ${problem}`);
+      return { type, data, onlyForThem: ((data.flags ?? 0) & 64) !== 0 };
+    },
     async close() {
       await closeDatabase();
       await microsoft.close();
+      await discord.close();
       for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
       Object.assign(process.env, before);
     },
@@ -64,10 +102,14 @@ export interface Answer<T> {
 
 export class Browser {
   readonly cookies = new Map<string, string>();
+  /** Who logged in here. */
+  person: FakePerson | null = null;
   readonly #microsoft: FakeMicrosoft;
+  readonly #discord: FakeDiscord;
 
-  constructor(microsoft: FakeMicrosoft) {
+  constructor(microsoft: FakeMicrosoft, discord: FakeDiscord) {
     this.#microsoft = microsoft;
+    this.#discord = discord;
   }
 
   get = <T = any>(path: string) => this.#call<T>('GET', path);
@@ -75,11 +117,22 @@ export class Browser {
   patch = <T = any>(path: string, body: unknown) => this.#call<T>('PATCH', path, body);
   delete = <T = any>(path: string) => this.#call<T>('DELETE', path);
 
-  /** The whole trip to Microsoft and back. Answers with where the browser ends up: /?added=... or /?problem=... */
-  async signIn(email: string, intent: 'signin' | 'add' | 'reconnect' = 'signin', accountId?: string): Promise<URL> {
-    const account = accountId ? `&account=${accountId}` : '';
-    const start = await this.send('GET', `/api/auth/start?intent=${intent}${account}`);
-    const back = new URL(await this.#microsoft.pick(start.headers.get('location') ?? '', email));
+  /** The whole trip to Discord and back. Answers with where the browser ends up: / or /?problem=... */
+  async logIn(person: FakePerson): Promise<URL> {
+    const start = await this.send('GET', '/api/auth/discord');
+    const end = await this.#follow(await this.#discord.approve(start.headers.get('location') ?? '', person.id));
+    this.person = person;
+    return end;
+  }
+
+  /** The whole trip to Microsoft and back: /?added=... or /?problem=... */
+  async addMailbox(email: string, accountId?: string): Promise<URL> {
+    const start = await this.send('GET', `/api/auth/microsoft${accountId ? `?account=${accountId}` : ''}`);
+    return this.#follow(await this.#microsoft.pick(start.headers.get('location') ?? '', email));
+  }
+
+  async #follow(address: string): Promise<URL> {
+    const back = new URL(address);
     const end = await this.send('GET', back.pathname + back.search);
     return new URL(end.headers.get('location') ?? '', SITE);
   }
@@ -88,6 +141,7 @@ export class Browser {
   async send(method: string, path: string, options: { body?: BodyInit; headers?: Record<string, string> } = {}): Promise<Response> {
     const url = new URL(path, SITE);
     const headers = new Headers({ host: url.host, ...(method === 'GET' ? {} : { origin: SITE }), ...options.headers });
+    if (!headers.get('origin')) headers.delete('origin'); // '' stands for a request that isn't from a browser
     if (this.cookies.size && !headers.has('cookie')) {
       headers.set('cookie', [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; '));
     }

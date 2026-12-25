@@ -39,10 +39,11 @@ export interface Counts {
 }
 
 export interface Me {
-  user: { id: string; name: string | null };
+  user: { id: string; name: string }; // the name they use on Discord
   accounts: Account[]; // oldest connection first
   settings: Settings;
   counts: Counts;
+  sharing: boolean; // there is a Discord channel to share codes in
 }
 
 export interface MessageSummary {
@@ -124,6 +125,7 @@ export interface Offer {
   subject: string; // subject of that newest email
   receivedAt: string; // ISO time of that newest email
   status: OfferStatus;
+  shared: boolean; // somebody has shared this code in the Discord channel already
 }
 
 export type OfferStatus = 'active' | 'used' | 'hidden';
@@ -155,15 +157,16 @@ export interface ApiError {
   error: { code: ErrorCode; message: string }; // message: one plain sentence for the person
 }
 
-/** What /?problem=... can say after coming back from Microsoft. */
+/** What /?problem=... can say after coming back from Discord or Microsoft. */
 export type SignInProblem =
-  | 'cancelled' // they pressed Cancel or No at Microsoft
+  | 'cancelled' // they pressed Cancel or No at Discord or Microsoft
   | 'expired' // took too long, or came back in another browser
-  | 'private' // this site already belongs to somebody else
+  | 'not-member' // not in the Discord server this site is for
   | 'taken' // that mailbox is connected to another person's inbox here
   | 'approval' // a work or school account that needs its IT admin to say yes
   | 'no-mailbox' // a Microsoft account with no Outlook mailbox
-  | 'setup' // the Microsoft keys are wrong or out of date
+  | 'setup' // the site's own keys for Discord or Microsoft are wrong or out of date
+  | 'discord' // anything else that went wrong at Discord's end
   | 'microsoft'; // anything else that went wrong at Microsoft's end
 
 export interface SetupItem {
@@ -173,7 +176,10 @@ export interface SetupItem {
 }
 
 export interface SetupStatus {
-  ready: boolean;
+  ready: boolean; // every setting works and a Discord server has been chosen
   items: SetupItem[];
-  redirectUri: string; // the exact address to paste into Microsoft's app page
+  microsoftRedirect: string; // the exact addresses to paste into Microsoft's and Discord's app pages
+  discordRedirect: string;
+  inviteUrl: string | null; // adds the bot to a server. Null until the Discord settings work
+  server: string | null; // the name of the server whose members can log in, once /setup was typed there
 }

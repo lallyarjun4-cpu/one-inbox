@@ -53,6 +53,29 @@ Tables: `users`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`,
 - `code_marks` remembers "used" and "remove" per person, store and code, so a rescan or the same code
   in a new email does not bring it back.
 
+## Inside lib/server
+
+| File | What others call |
+|---|---|
+| `env.ts` | `env()` |
+| `db.ts`, `schema.ts` | `db.query(sql, params)`, `transaction(tx => ...)`. The columns are explained in `schema.ts` |
+| `http.ts` | `route(handler)`, `json(value)`, `Problem(code, message)`, `readBody(request)`, `siteOrigin(request)` |
+| `crypto.ts` | `seal(text, purpose)`, `unseal(sealed, purpose)`, `randomToken()`, `hash(text)`, `equal(a, b)` |
+| `session.ts` | `requirePerson(request): Promise<string>`: the id of the signed-in person, or a `signed-out` problem |
+| `microsoft.ts` | Microsoft's sign-in pages: addresses, codes, refresh tokens |
+| `tokens.ts` | `accessToken(accountId, refused?): Promise<string>`: one that works now. Pass the one Outlook just refused to get a new one. A mailbox that must sign in again is marked, and a `reconnect` problem thrown |
+| `accounts.ts` | `listAccounts(userId): Promise<Account[]>`, `ownAccount(userId, accountId)`: the row, or `not-found` |
+| `setup.ts`, `pages.ts` | `setupStatus()`, and what the pages ask |
+| `graph.ts` | `graph(accountId)`: calls to Outlook for one mailbox |
+| `sync.ts` | `syncPerson(userId)`, `syncEverybody()`, `startOver(accountId)` |
+| `messages.ts`, `actions.ts`, `reply.ts`, `attachments.ts` | listing, reading, moving and answering emails |
+| `offers.ts` | `listOffers(userId, query)`, `markOffer(userId, id, status)`, `countCodes(userId, today): Promise<number>` |
+
+Emails moved from here keep their row for a while (`messages.place`) so it can be undone. Archiving an
+email here keeps its codes listed. Deleting it here, or taking it out of the Inbox in Outlook, removes
+them. A check that was already under way when somebody pressed a button must not undo what they did
+(`messages.touched_at`).
+
 ## Signing in
 
 There is no separate password: signing in with any connected Outlook mailbox opens the inbox.

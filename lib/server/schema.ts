@@ -1,0 +1,147 @@
+// The tables. To change them, add a new step at the end of STEPS: never edit one that is already live.
+
+import type { Connection } from './db.ts';
+
+const STEPS: string[] = [
+  `
+  create table one_inbox.users (
+    id uuid primary key default gen_random_uuid(),
+    name text,
+    show_pictures boolean not null default false,
+    created_at timestamptz not null default now()
+  );
+
+  -- A session is a random token in the browser. Only its hash is kept here.
+  create table one_inbox.sessions (
+    token_hash text primary key,
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    created_at timestamptz not null default now(),
+    used_at timestamptz not null default now(),
+    expires_at timestamptz not null
+  );
+  create index sessions_user on one_inbox.sessions (user_id);
+
+  create table one_inbox.accounts (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    ms_key text not null unique,                 -- '<tenant id>.<object id>' from Microsoft
+    email text not null,
+    nickname text,
+    color smallint not null default 0,
+    tokens text not null,                        -- sealed, see crypto.ts
+    status text not null default 'ok' check (status in ('ok', 'reconnect', 'error')),
+    problem text,
+    total integer,
+    synced_at timestamptz,
+    -- How far syncing has got
+    sync_link text,                              -- where to carry on; null: from the top
+    sync_loading boolean not null default true,  -- still walking through the older mail
+    sync_round integer not null default 1,       -- one higher each time it starts from the top
+    lock_id uuid,
+    lock_until timestamptz,
+    wait_until timestamptz,                      -- Microsoft asked us to leave it alone until then
+    created_at timestamptz not null default now()
+  );
+  create index accounts_user on one_inbox.accounts (user_id, created_at);
+
+  create table one_inbox.messages (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    account_id uuid not null references one_inbox.accounts (id) on delete cascade,
+    outlook_id text not null,
+    from_name text not null,
+    from_address text not null,                  -- lower case
+    subject text not null,
+    preview text not null,
+    received_at timestamptz not null,
+    is_read boolean not null,
+    has_attachments boolean not null,
+    place text not null default 'inbox' check (place in ('inbox', 'archive', 'trash')), -- moved from here
+    touched_at timestamptz,                      -- when it was last changed from here
+    box text not null check (box in ('inbox', 'promos')),
+    sorted_by text not null default 'finder' check (sorted_by in ('finder', 'rule', 'hand')),
+    why text,
+    store text not null,
+    store_key text not null,
+    codes text[] not null default '{}',
+    deal text,
+    search text not null,                        -- everything search looks at, in lower case
+    round integer not null,                      -- the accounts.sync_round that last saw it
+    unique (account_id, outlook_id)
+  );
+  create index messages_box on one_inbox.messages (user_id, box, received_at desc, id desc) where place = 'inbox';
+  create index messages_all on one_inbox.messages (user_id, received_at desc, id desc) where place = 'inbox';
+  create index messages_account on one_inbox.messages (account_id, received_at desc, id desc) where place = 'inbox';
+  create index messages_unread on one_inbox.messages (account_id, box) where place = 'inbox' and not is_read;
+  create index messages_sender on one_inbox.messages (user_id, from_address);
+
+  -- One row per code per email. The screen shows one line per store and code.
+  create table one_inbox.offers (
+    message_id uuid not null references one_inbox.messages (id) on delete cascade,
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    account_id uuid not null references one_inbox.accounts (id) on delete cascade,
+    store text not null,
+    store_key text not null,
+    code text not null,                          -- as printed
+    code_key text not null,                      -- in capitals, so save20 and SAVE20 are one code
+    headline text not null,
+    expires_on date,
+    url text,
+    received_at timestamptz not null,
+    primary key (message_id, code_key)
+  );
+  create index offers_code on one_inbox.offers (user_id, store_key, code_key, received_at desc);
+
+  -- Codes the person has used or removed. Outlives the emails they came in.
+  create table one_inbox.code_marks (
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    store_key text not null,
+    code_key text not null,
+    status text not null check (status in ('used', 'hidden')),
+    marked_at timestamptz not null default now(),
+    primary key (user_id, store_key, code_key)
+  );
+
+  -- "Always put this sender in Promos" and the other way round.
+  create table one_inbox.sender_rules (
+    user_id uuid not null references one_inbox.users (id) on delete cascade,
+    address text not null,
+    box text not null check (box in ('inbox', 'promos')),
+    created_at timestamptz not null default now(),
+    primary key (user_id, address)
+  );
+
+  -- No policies on purpose: only the site's own connection can read any of this.
+  alter table one_inbox.users enable row level security;
+  alter table one_inbox.sessions enable row level security;
+  alter table one_inbox.accounts enable row level security;
+  alter table one_inbox.messages enable row level security;
+  alter table one_inbox.offers enable row level security;
+  alter table one_inbox.code_marks enable row level security;
+  alter table one_inbox.sender_rules enable row level security;
+  `,
+];
+
+export async function migrate(connection: Connection): Promise<void> {
+  if ((await stepsDone(connection)) >= STEPS.length) return;
+  await connection.transaction(async (tx) => {
+    // Two servers can start at the same moment. The second waits here, then finds nothing left to do.
+    await tx.query('select pg_advisory_xact_lock(706172001)');
+    await tx.script(`
+      create schema if not exists one_inbox;
+      create table if not exists one_inbox.steps (step integer primary key, done_at timestamptz not null default now());
+      alter table one_inbox.steps enable row level security;
+    `);
+    for (let step = await stepsDone(tx); step < STEPS.length; step++) {
+      await tx.script(STEPS[step]!);
+      await tx.query('insert into one_inbox.steps (step) values ($1)', [step + 1]);
+    }
+  });
+}
+
+async function stepsDone(db: Pick<Connection, 'query'>): Promise<number> {
+  const [table] = await db.query<{ there: boolean }>(`select to_regclass('one_inbox.steps') is not null as there`);
+  if (!table?.there) return 0;
+  const [row] = await db.query<{ step: number }>('select coalesce(max(step), 0)::int as step from one_inbox.steps');
+  return row?.step ?? 0;
+}

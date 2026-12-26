@@ -8,7 +8,8 @@ import { Stamp } from './ui/Stamp.tsx';
 
 /** What the owner sees until the site is ready for its members. */
 export function SetupPage({ status }: { status: SetupStatus }) {
-  const settingsWork = status.items.every((item) => item.ok);
+  // Microsoft's part takes longest to arrange, so the bot doesn't wait for it.
+  const settingsWork = status.items.every((item) => item.ok || item.key.startsWith('MICROSOFT_'));
   return (
     <main className="setup">
       <p className="brand">
@@ -44,7 +45,7 @@ export function SetupPage({ status }: { status: SetupStatus }) {
         {settingsWork && status.inviteUrl ? (
           <Bot inviteUrl={status.inviteUrl} />
         ) : (
-          <p className="hint">This part opens up once all the settings above work.</p>
+          <p className="hint">This part opens up once the settings above work. The two from Microsoft can come later.</p>
         )}
       </section>
 

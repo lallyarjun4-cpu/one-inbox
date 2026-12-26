@@ -26,7 +26,7 @@ export function SetupPage({ status }: { status: SetupStatus }) {
               <Icon name={item.ok ? 'done' : 'warning'} size={20} />
               <div>
                 <code>{item.key}</code>
-                <p className="hint">{item.ok ? 'Works' : item.problem}</p>
+                <p className="hint">{item.ok ? (item.key.startsWith('MICROSOFT_') ? 'Looks right. The first mailbox you add is the real test.' : 'Works') : item.problem}</p>
               </div>
             </li>
           ))}

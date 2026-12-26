@@ -202,6 +202,7 @@ describe('the database', () => {
     expect(await say('https://some-host.example')).toContain('starts with postgresql://');
     expect(await say(PASSWORD)).toContain('starts with postgresql://');
     expect(await say('postgresql://some-user:[YOUR-PASSWORD]@some-host.example:6543/postgres')).toContain('[YOUR-PASSWORD]');
+    expect(await say('postgresql://some-user:[YOUR-DATABASE-PASSWORD]@some-host.example:6543/postgres')).toContain('[YOUR-PASSWORD]');
     for (const symbol of ['#', '/', '?', '%2']) {
       const answer = await say(`postgresql://some-user:${PASSWORD}${symbol}x@127.0.0.1:1/postgres`);
       if (symbol === '%2') expect(answer).toMatch(/cannot be read|not answering/);

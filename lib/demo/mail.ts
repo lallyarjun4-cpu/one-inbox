@@ -1,15 +1,17 @@
-// Placeholder until the real sample mail lands.
+// The made-up mail in the demo: three mailboxes of one made-up person, and one more that arrives when
+// somebody presses "Add a mailbox". Every date in it is worked out from `now`.
+
+import { club } from './mail/club.ts';
+import { everyday } from './mail/everyday.ts';
+import { old } from './mail/old.ts';
+import { workshop } from './mail/workshop.ts';
 import type { DemoMailbox } from './types.ts';
 
 export function demoMailboxes(now: Date): DemoMailbox[] {
-  void now;
-  return [
-    {
-      id: 'home', email: 'alex@outlook.example', personName: 'Alex Morgan', nickname: null, color: 0,
-      emails: [
-        { id: 'one', from: { name: 'Sam Okafor', address: 'sam@mail.example' }, subject: 'Saturday', html: '<p>Still on for Saturday?</p>', minutesAgo: 12, isRead: false },
-        { id: 'two', from: { name: 'Northway Outdoor', address: 'news@northway-outdoor.example' }, subject: '20% off everything', html: '<p>Use code <b>NORTH20</b> for 20% off. Ends Sunday.</p><p>Unsubscribe</p>', minutesAgo: 90, isRead: false },
-      ],
-    },
-  ];
+  return [everyday(now), workshop(now), club(now)];
+}
+
+/** Added one at a time. */
+export function spareMailboxes(now: Date): DemoMailbox[] {
+  return [old(now)];
 }

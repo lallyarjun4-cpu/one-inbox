@@ -26,7 +26,7 @@ const CHECKS = {
     if (!databaseUrl) return 'Paste the address of your Postgres database. It starts with postgresql://';
     if (databaseUrl.startsWith('pglite:')) return null;
     if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) return 'This is not the address of a database. The right one starts with postgresql://';
-    if (/\[YOUR-PASSWORD\]|%5BYOUR-PASSWORD%5D/i.test(databaseUrl)) return 'Put the password of your database in the place of [YOUR-PASSWORD], without the square brackets.';
+    if (/(\[|%5B)YOUR-(DATABASE-)?PASSWORD(\]|%5D)/i.test(databaseUrl)) return 'Put the password of your database in the place of [YOUR-PASSWORD], without the square brackets.';
     if (!readable(databaseUrl)) return UNREADABLE;
     return null;
   },

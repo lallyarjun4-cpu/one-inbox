@@ -5,7 +5,8 @@ const list = (words: string) => new Set(words.trim().split(/\s+/));
 /** The word "code" and the ways shops glue it to another word. */
 export const CODE_WORDS = list(`
   code codes promocode promocodes vouchercode vouchercodes couponcode couponcodes discountcode discountcodes
-  promo-code voucher-code coupon-code discount-code offer-code codeword code-word
+  promo-code voucher-code coupon-code discount-code offer-code codeword code-word ecode e-code
+  gutscheincode rabattcode aktionscode kortingscode rabattkod rabatkode codice código codigo
 `);
 
 /** Things that are themselves a code: "voucher: SAVE20", "coupon SAVE20". */
@@ -33,7 +34,9 @@ export const OTHER_KINDS = list(`
   module school job vacancy error fault status response source html embed dress morse genetic penal highway cheat
   flight seat check-in checkin ean isbn upc mcc sic iso key keyless garage lift porter reader's-digest unit
   allergen recycling plant hex css python javascript legacy barcode referrer transaction invoice payment receipt
-  driver delivery-pin proof identity id session support engineer reorder
+  driver delivery-pin proof identity id session support engineer reorder class classroom survey prescription patient exam
+  quiz test team group game event play player join meter staff survey feedback visitor guest resident tenant venue charging charger scooter release departure boarding locator pnr swimming
+  staff-id employee cost-centre project job-number client vendor supplier merchant pickup-point parcel-locker
 `);
 
 /** The same, in two words: "sign in code", "one time code". */
@@ -43,7 +46,7 @@ export const OTHER_KINDS_IN_TWO =
 /** Said before a code: "use SAVE20", "quote AB12". */
 export const USE_WORDS = list(`
   use using enter entering apply applying quote quoting type typing add adding with via mention mentioning input
-  redeem redeeming say saying show showing try insert paste text present used entered pop put key punch plug drop
+  redeem redeeming say saying show showing try insert paste text present used entered pop put key punch plug drop copy
 `);
 
 /** Where a code is typed or shown. */
@@ -102,16 +105,44 @@ export const WAYS_TO_PAY = list(`
   contactless cash cards card credit debit finance prime express collect points
 `);
 
-/** Pieces that shops build codes from. A word with one of these in it looks like a promo code. */
-export const PROMO_BITS = new RegExp(
-  `
-  save|saving|off|welcome|hello|hiya|free|ship|deliver|post|thank|thanx|thx|treat|gift|vip|bday|birthday|party|spring|summer|
-  autumn|winter|fall|snow|frost|xmas|christmas|festive|jolly|merry|noel|santa|elf|easter|bunny|egg|black|cyber|bfcm|friday|
-  monday|sunday|weekend|sale|deal|offer|spend|extra|bonus|first|new|come ?back|return|miss|love|valentine|heart|mum|mom|dad|
-  payday|flash|family|friend|fam|mate|student|teacher|lucky|luck|secret|early|bird|loyal|reward|member|club|ten|twenty|fifteen|
-  thirty|fifty|fiver|tenner|half|double|bogo|two4|2for|3for|taste|try|stay|trip|escape|fly|book|read|listen|pod|sorry|oops|
-  again|happy|yay|wow|yes|now|go|get|take|grab|enjoy|sun|sunny|glow|cosy|cozy|spooky|scary|treat|trick|boo|hallow|harvest|
-  roam|hike|run|ride|play|yum|pizza|coffee|brew|cake|sweet|bloom|petal|garden|home|warm|cool|chill|fresh|clean|glam|style|
-  app|email|insider|sub|signup|join|start|upgrade|pro|promo|code|voucher|coupon|pay|cash|percent|pct|quid|\\d+off|flat
-  `.replace(/\s+/g, ''),
-);
+/**
+ * Never a code, not even in capitals right after "use code": "use code BELOW", "USE CODE NOW".
+ * The rest of NEVER_A_CODE can be one when the email says so: "use code MORE at checkout".
+ */
+export const GRAMMAR = list(`
+  a about above after again all also always am an and any anything are as at automatically available away back be because
+  before being below between both but by can can't cannot could did do does doesn't don't during each either enter every
+  except expire expired expires expiry fill following for from full get gets getting got had has have he her here here's
+  hidden his how however hurry i i'll i'm if immediately in inside instead instore in-store into invalid is isn't it
+  it's its just last later left less many may me might minimum mon must my necessary need needed needs never no none nor
+  not nothing now number of off on once one online only onto or other our out over own per please prior provided quoted
+  read received remains required requires reveal revealed right sent shall she should showing shown so some still such
+  sun than that that's the their them then there these they they're this those through throughout till times to today
+  together tomorrow tonight too under unique unless until up upon us used using valid very via was wasn't we we'll we're
+  we've were what what's when whenever where whether which while who whose why will with within without won't works would
+  yet you you'd you'll you're you've your yours yourself code codes checkout check box field button click tap copy copied
+  paste pasted apply applied enter entered activate activated ends ending expiring excludes excluding exclusions
+  excluded not applicable word words number numbers
+`);
+
+/** Ways to prove who you are to get a discount. "20% off with UNIDAYS" is not a code. */
+export const SCHEMES = list(`
+  unidays studentbeans student-beans totum nus isic blc bluelightcard edenred perkbox nectar clubcard avios nhs
+`);
+
+/** Kinds of code that are for paying less now and then: "use booking code WINTER20 for 20% off". */
+export const SOFT_KINDS = list(`
+  access booking reservation reference ref media source catalogue catalog campaign key order priority invitation invite
+  trade phone customer
+`);
+
+/** Said in front of the name or number of a thing: "SKU LAMP20", "Team: BLUE20", "Your plan HOME20". */
+export const LABELS = list(`
+  sku ref reference item style model article art part product order invoice booking tracking account customer member
+  membership number no nr id serial batch lot size colour color tel phone vat company registered postcode zip seat gate
+  flight room platform username user login password team teams group class course module exam unit plan tariff package pot
+  branch network wifi wi-fi till reg iban swift bic policy claim case ticket survey staff library card locker alarm meter
+  coach race event game release version build file folder project channel by at to in on from the our this meet introducing
+  playing user-id screen-name handle nickname pin passcode agent driver vehicle registration plate licence license hall
+  building stand table bay unit address road street avenue near visit called named brand range collection box kit set
+`);

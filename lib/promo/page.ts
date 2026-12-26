@@ -32,6 +32,7 @@ export interface Page {
   words: Word[];
   lines: Line[];
   links: EmailLink[];
+  boxes: Set<number>; // where the words in a coupon box start
   isHtml: boolean;
 }
 
@@ -43,7 +44,8 @@ export function readPage(email: EmailInput): Page {
   const text = `${subject}\n${body.text}`;
   const bodyAt = subject.length + 1;
   const links = body.links.map((link) => ({ ...link, at: link.at + bodyAt }));
-  return { subject, text, low: lowerCase(text), bodyAt, links, isHtml: !!email.html, ...split(text) };
+  const boxes = new Set(body.boxes.map((at) => at + bodyAt));
+  return { subject, text, low: lowerCase(text), bodyAt, links, boxes, isHtml: !!email.html, ...split(text) };
 }
 
 function readBody(email: EmailInput): EmailText {
@@ -51,13 +53,13 @@ function readBody(email: EmailInput): EmailText {
   // An email can be one big picture without any words. Its plain text version still has them.
   if (email.html && email.text && !/[\p{L}\p{N}]/u.test(body.text)) {
     const plain = plainText(email.text);
-    body = { text: plain.text, links: [...body.links, ...plain.links] };
+    body = { text: plain.text, links: [...body.links, ...plain.links], boxes: [] };
   }
   const preview = oneLine(email.preview).slice(0, 1_000);
   if (preview === '' || squash(body.text.slice(0, 4_000)).includes(squash(preview).slice(0, 40))) return body;
   // The preview is usually the first line of the email. When it isn't, it can say something new.
   const by = preview.length + 1;
-  return { text: `${preview}\n${body.text}`, links: body.links.map((link) => ({ ...link, at: link.at + by })) };
+  return { text: `${preview}\n${body.text}`, links: body.links.map((link) => ({ ...link, at: link.at + by })), boxes: body.boxes.map((at) => at + by) };
 }
 
 function oneLine(raw: string | undefined): string {

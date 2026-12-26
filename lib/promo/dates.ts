@@ -43,6 +43,7 @@ const ENDS = new RegExp(
       String.raw`valid (?:to|for use by|up to|before|by)`,
       String.raw`clos(?:es|ing)(?: date)?`,
       String.raw`finish(?:es|ing)?`,
+      String.raw`(?:runs?|running) out|laps(?:es|ing)|stops(?: working| being valid)?|dies|disappears|vanishes|(?:is|it's|be|are) (?:gone|over|off sale)(?: after)?|comes? to an end|(?:no good|useless|won't work|doesn't work|not valid|dead|invalid) after|wraps up`,
       String.raw`last (?:day|chance|orders?)(?: to \w+)?(?: is|:| -)?`,
       String.raw`deadline(?: is|:| -)?`,
       String.raw`up to and including`,
@@ -54,6 +55,11 @@ const ENDS = new RegExp(
   'g',
 );
 
+/** The other way round: "Sunday 8 March is the last day". The day is read from just before it. */
+const IS_THE_END = /(?:,| -)? (?:is|will be|marks) (?:when (?:it|this|the \w+|they|we) (?:ends?|finish(?:es)?|stops?|closes?|expires?|runs? out)|(?:the |your |our |its |a )?(?:very |absolute )?(?:last|final|closing) (?:day|date|chance|call|orders?|night|opportunity)|(?:the |its |your |our )?(?:deadline|cut-?off|end date|expiry(?: date)?|end of (?:it|the (?:offer|sale|deal|promotion))))\b(?! (?:of|for) (?:term|school|the (?:event|festival|show|exhibition|exam)))/g;
+const DAY_BEFORE = new RegExp(String.raw`(?<![\w./-])(?:(?:${WEEKDAY},? )?(?:the )?\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONTH}(?:,? 20\d{2})?|(?:${WEEKDAY},? )?${MONTH} \d{1,2}(?:st|nd|rd|th)?(?:,? 20\d{2})?|\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:this |next )?${WEEKDAY}(?: (?:the )?\d{1,2}(?:st|nd|rd|th))?|today|tonight|tomorrow)$`);
+const NAMES_THE_DAY = /\b(?!today|tonight)[\w/]+ (?:is|will be|marks) (?:the |your |our |its )?(?:very |absolute )?$|\b(?:until|till|before|on) (?:the|its|our) (?:very )?$/;
+
 /** What may stand between "ends" and the date itself. */
 const BETWEEN =
   /^(?:[\s,:;(*-]+|(?:on|at|by|is|the|this|coming|in|just|only|of|our|date|for|midnight|midday|noon|night|end|close|business|before|until|from|to|with|sharp|late|early|strictly|latest|and|including|inclusive|gmt|bst|utc|cet|est|edt|et|pst|pdt|pt|cst|ct|local|time|uk|us|\d{1,2}(?:[:.]\d{2}){0,2} ?(?:am|pm|a\.m\.|p\.m\.|hrs?)?|\d{1,2} ?(?:am|pm))(?=[\s,:;.()-]|$))/;
@@ -63,7 +69,7 @@ const STRETCH = new RegExp(String.raw`(?<![\w./-])(?:${WEEKDAY} )?(?:the )?\d{1,
 
 /** These make an end date about something else than the offer. */
 const NOT_THE_OFFER =
-  /\b(?:deliver(?:y|ed|ies)?|arriv\w*|dispatch\w*|returns?|refunds?|exchange[ds]?|travel(?:ling)?|stays?|check[- ]?out|open(?:ing)?|kitchen|trial|subscription|contract|membership|lease|tenancy|warranty|guarantee|renew(?:s|al)?|event|festival|exhibition|show|born|issued|registered|meeting|call|reply within|respond)\b[^.!?\n]{0,40}$/;
+  /\b(?:deliver(?:y|ed|ies)?|arriv\w*|dispatch\w*|returns?|refunds?|exchange[ds]?|travel(?:ling)?|stays?|check[- ]out|open(?:ing)?|kitchen|trial|subscription|contract|membership|lease|tenancy|warranty|guarantee|renew(?:s|al)?|event|festival|exhibition|show|born|issued|registered|meeting|call|reply within|respond)\b[^.!?\n]{0,40}$/;
 /** "Order within 2 hours for next-day delivery" is about the post. */
 const NOT_FOR_POST = String.raw`(?! (?:for (?:next|same|free|guaranteed|delivery|dispatch|tomorrow)|to (?:get it|receive|have it|deliver|be delivered)|and get it|of (?:receiving|receipt|delivery)))`;
 const ABOUT_TRAVEL = /\b(?:travel|travelling|stays?|visits?|departures?|departing|bookings for|arrivals?|check[- ]?in)(?: [a-z]+){0,2} ?$/;
@@ -95,6 +101,14 @@ export function findLastDays(page: Page, receivedAt: string, storeKey = ''): Las
     add(date.day, start, after + date.length, date.isExact);
   }
 
+  for (const m of low.matchAll(IS_THE_END)) {
+    if (++count > 400) break;
+    const lead = low.slice(Math.max(0, m.index - 45), m.index);
+    const said = DAY_BEFORE.exec(lead);
+    const date = said && readDate(said[0], now, monthFirst, false);
+    if (said && date) add(date.day, m.index - lead.length + said.index, m.index + m[0].length, date.isExact);
+  }
+
   for (const m of low.matchAll(STRETCH)) {
     if (++count > 400) break;
     const line = low.slice(low.lastIndexOf('\n', m.index) + 1, m.index).slice(-120);
@@ -105,10 +119,15 @@ export function findLastDays(page: Page, receivedAt: string, storeKey = ''): Las
 
   if (now) {
     for (const [pattern, day] of SOON) {
-      for (const m of low.matchAll(pattern)) add(day(m, now), m.index, m.index + m[0].length, false);
+      for (const m of low.matchAll(pattern)) {
+        // "Sunday is the last day" and "our last day is Sunday" are not about today.
+        if (/^(?:last|final) day/.test(m[0]) && (NAMES_THE_DAY.test(low.slice(Math.max(0, m.index - 40), m.index)) || /^(?: to \w+)?(?: is| will be|:) /.test(low.slice(m.index + m[0].length, m.index + m[0].length + 30)))) continue;
+        add(day(m, now), m.index, m.index + m[0].length, false);
+      }
     }
   }
-  return found.sort((a, b) => a.at - b.at);
+  // "Ends tonight, Thursday 5 March" is one end said twice, and the date is the surer half.
+  return found.filter((d) => d.isExact || !found.some((other) => other.isExact && other.at <= d.at && other.end >= d.end)).sort((a, b) => a.at - b.at);
 }
 
 interface Now {
@@ -121,7 +140,7 @@ type Rule = [pattern: RegExp, day: (m: RegExpExecArray, now: Now) => number | nu
 /** Ends that are said without the word "ends". */
 const SOON: Rule[] = [
   [/\b(?:today only|only today|tonight only|one day only|1 day only|24-hour only|ends? today|final day|last day|final hours|last few hours|final few hours|last hours|(?<!\d )hours (?:left|to go)|ends? tonight|(?:today|tonight) is (?:your|the) last|last chance (?:today|tonight)|one[- ]day (?:sale|flash|only|offer|event)|just for today|for today only|for one day|midnight tonight|tonight at midnight|by midnight|before midnight|until midnight|till midnight|ends? (?:at )?midnight)\b(?! (?:on |this |of )?(?:to )?(?:order|for|tomorrow|sun|mon|tue|wed|thu|fri|sat|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|next|before))/g, (_, now) => now.day],
-  [/\b(?:tomorrow only|ends? tomorrow|midnight tomorrow|last day (?:is )?tomorrow|gone tomorrow)\b/g, (_, now) => now.day + DAY],
+  [/\b(?:tomorrow only|(?:today|tonight|now)(?:,? (?:and|&|\+|or|to|until|till|through)|,) tomorrow(?: only| night)?|ends? tomorrow|midnight tomorrow|last day (?:is )?tomorrow|gone tomorrow)\b/g, (_, now) => now.day + DAY],
   [new RegExp(String.raw`\b(?:only|just|last|final|next|the next|for|flash|you have|you've got|you've)(?: only| just| the next| the last| another| the)? ${AMOUNT}[ -]?${UNIT}\b(?: only| left| to go| remaining| sale| flash)?`, 'g'), (m, now) => (isAboutTheOffer(m) ? later(now, m[1], m[2]) : null)],
   [new RegExp(String.raw`\b${AMOUNT}[ -]?${UNIT} (only|left|to go|remaining|remain|sale|flash|offer|deal|event)\b`, 'g'), (m, now) => (/^(?:1|one).?day (?!left|to go|remain)/.test(m[0]) ? now.day : later(now, m[1], m[2]))],
   [new RegExp(String.raw`\b(?:valid|good|lasts?|available|yours|active)(?: for| within)?(?: the| just| only| up to| a full| a| next){0,3} ${AMOUNT}[ -]?${UNIT}\b(?!(?: \w+){0,2} (?:from|after|of) (?:purchase|activation|first use|activating|redeeming|booking|joining|opening|delivery))`, 'g'), (m, now) => later(now, m[1], m[2])],
@@ -177,6 +196,10 @@ function readDate(text: string, now: Now | null, monthFirst: boolean, weak: bool
           return { ...second, length: skipped + date.length + more[0].length + second.length };
         }
       }
+      // "Tonight, Saturday 7 March": the date that is written out wins over the loose word.
+      const spelled = date.isExact ? null : /^(?:,? \(?|, ?|\n| - )(?:on |that's |which is |midnight )?/.exec(rest.slice(date.length));
+      const written = spelled && dateAt(rest.slice(date.length + spelled[0].length), now, monthFirst);
+      if (spelled && written?.isExact && written.day !== null) return { ...written, length: skipped + date.length + spelled[0].length + written.length };
       return date.day === null ? null : { ...date, length: skipped + date.length };
     }
     const filler = BETWEEN.exec(rest);

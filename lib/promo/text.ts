@@ -14,6 +14,7 @@ export interface EmailLink {
 export interface EmailText {
   text: string; // one line per paragraph, row or <br>, with a tab between cells side by side
   links: EmailLink[];
+  boxes: number[]; // where the words in a coupon box start: shops draw a dashed line around a code
 }
 
 // Emails are written by strangers, so there is a limit to how much of one we read. A long marketing
@@ -50,6 +51,8 @@ const INVISIBLE =
   /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u20e3]/g;
 // Letters dressed up as bold, circled or wide ones, which senders use for attention in subjects.
 const DRESSED_UP = /[\u{1d400}-\u{1d7ff}\u{1f130}-\u{1f149}\uff01-\uff5e\u24b6-\u24e9]+/gu;
+const DASHED = /\bborder[a-z-]*\s*:[^;]*\bdash/i;
+const COUPON_CLASS = /(?:^|[\s_-])(?:coupon|voucher|promo|discount)[-_]?(?:code|box)?(?:$|[\s_-])/i;
 const NOT_PLAIN = /[^\t\n\r\x20-\x7e]/;
 
 /** Drops what can't be seen and turns dressed-up letters into ordinary ones. */
@@ -139,6 +142,7 @@ function readSome(html: string, writer: Writer): string {
         if (open.at(-1) === 'inline') open[open.length - 1] = 'block';
         writer.boundary('\n', open.length);
       }
+      if (!skipping && ((name === 'style' && DASHED.test(value)) || (name === 'class' && COUPON_CLASS.test(value)))) writer.couponBox();
     },
     onclosetag(name) {
       if (VOID.has(name)) {
@@ -184,6 +188,8 @@ function readSome(html: string, writer: Writer): string {
 class Writer {
   private pieces: string[] = [];
   private links: EmailLink[] = [];
+  private boxes: number[] = [];
+  private inBox = false; // the next words are the first in a coupon box
   private length = 0;
   private last = ''; // the last character written
 
@@ -218,6 +224,10 @@ class Writer {
     this.mayBeFootnote = true;
   }
 
+  couponBox(): void {
+    this.inBox = true;
+  }
+
   write(raw: string): void {
     const data = tidy(raw.length > MAX_TEXT * 4 ? raw.slice(0, MAX_TEXT * 4) : raw).replace(/\s+/g, ' ');
     if (data === '') return;
@@ -233,6 +243,9 @@ class Writer {
     if (before === '' && this.wordEdge && isWordCharacter(this.last) && isWordCharacter(piece)) before = ' ';
     if (before === '' && this.mayBeFootnote && /^[\d*†‡]/.test(piece) && isWordCharacter(this.last)) before = ' ';
     if (this.length === 0) before = '';
+
+    if (this.inBox && this.boxes.length < MAX_LINKS) this.boxes.push(this.length + before.length);
+    this.inBox = false;
 
     if (this.link) {
       if (this.link.at < 0) this.link.at = this.length + before.length;
@@ -290,7 +303,7 @@ class Writer {
   }
 
   finish(): EmailText {
-    return { text: this.pieces.join(''), links: this.links };
+    return { text: this.pieces.join(''), links: this.links, boxes: this.boxes };
   }
 }
 
@@ -305,8 +318,14 @@ export function plainText(raw: string): EmailText {
   let length = 0;
   let caption = ''; // the last words that no link has used yet
 
-  for (const rawLine of tidy(String(raw ?? '').slice(0, MAX_TEXT * 2)).split(/\r\n|\r|\n/)) {
+  const rawLines = tidy(String(raw ?? '').slice(0, MAX_TEXT * 2)).split(/\r\n|\r|\n/);
+  const width = wrapWidth(rawLines);
+  let lengthBefore = 0; // of the line before this one as it was sent, 0 for an empty one
+
+  for (const rawLine of rawLines) {
     if (length >= MAX_TEXT) break;
+    const isMore = lengthBefore > 0 && lines.length > 0 && continuesLine(rawLine, lengthBefore, width);
+    lengthBefore = rawLine.trim().length;
     let line = '';
     let from = 0;
     const tidied = rawLine.replace(/^(?:\s*>)+/, '').replace(/[^\S\t]+/g, ' ');
@@ -322,8 +341,27 @@ export function plainText(raw: string): EmailText {
     line = (line + tidied.slice(from)).trim().slice(0, MAX_TEXT - length);
     if (line === '') continue;
     if (from === 0) caption = line;
-    lines.push(line);
+    if (isMore) lines.push(`${lines.pop()} ${line}`);
+    else lines.push(line);
     length += line.length + 1;
   }
-  return { text: lines.join('\n'), links };
+  return { text: lines.join('\n'), links, boxes: [] };
+}
+
+/** Many mail programs break lines after 60 to 80 characters. How wide such a text is, or 0 for any other. */
+function wrapWidth(lines: string[]): number {
+  let widest = 0;
+  for (const line of lines) {
+    if (line.includes('://')) continue;
+    if (line.length > 100) return 0;
+    widest = Math.max(widest, line.trimEnd().length);
+  }
+  return widest >= 50 ? widest : 0;
+}
+
+/** Whether a line only starts here because its first word didn't fit on the line before. */
+function continuesLine(line: string, lengthBefore: number, width: number): boolean {
+  if (width === 0 || /^\s*(?:[-*•>|+=_#]|\d+[.)] |$)/.test(line)) return false;
+  const firstWord = /^\s*(\S*)/.exec(line)?.[1] ?? '';
+  return lengthBefore + 1 + firstWord.length > width;
 }

@@ -120,8 +120,8 @@ function lastDayFor(page: Page, at: number, end: number, codes: FoundCode[], day
     let cost = Math.max(0, to - from) * (isBefore ? 1.3 : 1);
     if (codes.some((c) => c.at >= from && c.end <= to)) cost += FAR / 10;
     if ((day.at < page.bodyAt) !== (at < page.bodyAt)) cost = Math.min(cost + 200, 1_500);
-    // "Ends 8 March" says more than "3 days left".
-    if (!day.isExact) cost += 30;
+    // "Ends 8 March" says more than "tonight" or "3 days left", unless it stands with another offer.
+    if (!day.isExact) cost += 250;
     if (cost < least) [best, least] = [day, cost];
   }
   return best?.day ?? null;

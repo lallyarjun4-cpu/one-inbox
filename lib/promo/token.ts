@@ -2,7 +2,8 @@
 // BDAY-7KQ2, 6338 1204 5571. What is said around it is judged in codes.ts.
 
 import type { Page, Word } from './page.ts';
-import { NEVER_A_CODE, PROMO_BITS } from './words.ts';
+import { isGlued, isSavingWord, isWordAndNumber } from './pieces.ts';
+import { NEVER_A_CODE } from './words.ts';
 
 export type Shape =
   | 'mixed' // capitals and digits: SAVE20. Hardly ever an ordinary word
@@ -22,7 +23,8 @@ export interface Token {
   quoted: boolean;
   standsOut: boolean; // capitals in a line that is otherwise in ordinary letters
   solo: boolean; // nothing else on its line
-  promoLike: boolean; // made of the pieces shops use: SAVE20, FREESHIP
+  promoLike: boolean; // made of the pieces shops use: SAVE20, GLOW20, FREESHIP
+  saysSaving: boolean; // SAVE20, THANKS10: the word itself is about paying less
 }
 
 export const QUOTES = '"\'“”„«»‘’‚‹›`';
@@ -37,9 +39,11 @@ const SOMETHING_ELSE = [
   /^(?:covid|mp|ps|usb|hdmi|wifi|wi-fi|web|ipv|a|b|m|e|s|v|t)-?\d{1,2}$/i,
   /^\d{1,2}-\d{1,2}$|^\d{1,4}-\d{1,2}-\d{1,4}$/,
   /^(?:19|20)\d{2}$|^20\d{2}-\d{2}$/,
+  /^(?:spf|rtx|gtx|iso|gu|cr|ip|hd|uhd|dvd|lte|pm|ph|vo|wd|mk|no|vol|ch|pt|ep|ks|gcse|ofsted)-?\d{1,5}\+?$/i,
 ];
 
-export function readToken(page: Page, i: number): Token | null {
+/** `told`: it comes right after "use code", so 241, 2026, #SAVE20 and 10%OFF are codes too. */
+export function readToken(page: Page, i: number, told = false): Token | null {
   const { words } = page;
   const word = words[i];
   if (!word?.isWord) return null;
@@ -50,9 +54,14 @@ export function readToken(page: Page, i: number): Token | null {
   const groups = spelled ? null : inGroups(words, i);
   if (spelled) [code, past] = spelled;
   else if (groups) [code, past] = [page.text.slice(word.at, (words[groups - 1] ?? word).end), groups];
-  if (!standsAlone(words, i, past)) return null;
+  if (told && words[i + 1]?.text === '%' && words[i + 1]?.gap === '' && words[i + 2]?.gap === '' && words[i + 2]?.low === 'off') {
+    [code, past] = [page.text.slice(word.at, (words[i + 2] ?? word).end), i + 3];
+  }
+  const joined = told ? withAmpersand(words, i) : null;
+  if (joined) [code, past] = [page.text.slice(word.at, (words[joined - 1] ?? word).end), joined];
+  if (!standsAlone(words, i, past, told)) return null;
 
-  const shape = shapeOf(code);
+  const shape = told && /^\d{3,4}$/.test(code) ? 'digits' : told && /^\d+%off$/i.test(code) ? 'mixed' : shapeOf(code);
   if (!shape) return null;
   const before = words[i - 1];
   const line = page.lines[word.line];
@@ -69,14 +78,13 @@ export function readToken(page: Page, i: number): Token | null {
     standsOut: shape !== 'word' && !isShouting(page, i, past),
     solo: !!line && !words.slice(line.first, Math.min(line.past, line.first + 60)).some((w, k) => w.isWord && (line.first + k < i || line.first + k >= past)),
     promoLike: isPromoLike(low, shape),
+    saysSaving: shape === 'mixed' || shape === 'lower' ? isSavingWord(low) : false,
   };
 }
 
 function isPromoLike(low: string, shape: Shape): boolean {
-  if (shape === 'digits') return false;
-  if (shape === 'caps' || shape === 'word') return low.length >= 5 && PROMO_BITS.test(low);
-  // Letters and then a round amount, as in PIZZA50, or a piece shops use, as in THANKS-7KQ2
-  return /^[a-z]{3,}[-_]?(?:5|10|15|20|25|30|33|35|40|45|50|55|60|65|70|75|80|90|100)$/.test(low) || /\d+off/.test(low) || PROMO_BITS.test(low.replace(/\d+$/, ''));
+  if (shape === 'digits' || /^\d+(?:for|4)\d+$/.test(low)) return false; // 3FOR2 is a deal more often than a code
+  return shape === 'caps' || shape === 'word' ? isGlued(low) : isWordAndNumber(low);
 }
 
 export function shapeOf(code: string): Shape | null {
@@ -90,16 +98,25 @@ export function shapeOf(code: string): Shape | null {
   return isUpper ? 'caps' : 'word';
 }
 
+/** 25&FREE, SAVE+SHIP: gives the word after it. */
+function withAmpersand(words: Word[], i: number): number | null {
+  const [mark, next] = [words[i + 1], words[i + 2]];
+  const isJoined = (mark?.text === '&' || mark?.text === '+') && mark.gap === '' && next?.gap === '' && next.isWord;
+  return isJoined && /^[A-Z0-9]{2,}$/.test(words[i]?.text ?? '') && /^[A-Z0-9]{2,}$/.test(next.text) ? i + 3 : null;
+}
+
 /** S A V E 2 0: letters spaced out, or each in a box of its own. */
 function spelledOut(words: Word[], i: number): [code: string, past: number] | null {
   let code = '';
   let j = i;
-  for (; j < i + 20; j++) {
+  for (; j < i + 24; j++) {
     const w = words[j];
-    if (!w?.isWord || w.text.length !== 1 || (j > i && w.gap !== ' ' && w.gap !== '\t')) break;
+    if (!w || w.text.length !== 1 || (j > i && w.gap !== ' ' && w.gap !== '\t')) break;
+    if (!w.isWord && !(w.text === '-' && j > i && words[j + 1]?.isWord && words[j + 1]?.text.length === 1)) break;
     code += w.text;
   }
-  return code.length >= 4 && code === code.toUpperCase() ? [code, j] : null;
+  const isCode = code === code.toUpperCase() ? /\p{L}/u.test(code) : /^[a-z]{3,}-?\d+$/.test(code);
+  return code.length >= 4 && isCode ? [code, j] : null;
 }
 
 /** 6338 1204 5571 or AB12 CD34: groups of the same length. Gives the word after the last group. */
@@ -108,15 +125,17 @@ function inGroups(words: Word[], i: number): number | null {
   if (size < 3 || size > 6) return null;
   let j = i;
   while (j < i + 8 && words[j]?.isWord && words[j]?.text.length === size && (j === i || words[j]?.gap === ' ') && /^(?=[A-Z]*\d)[A-Z0-9]+$/.test(words[j]?.text ?? '')) j++;
-  return j - i >= 2 ? j : null;
+  // STEP1 STEP2 STEP3 is not one long code
+  const start = /^\p{L}{3,}/u.exec(words[i]?.text ?? '')?.[0];
+  return j - i >= 2 && !(start && words[i + 1]?.text.startsWith(start)) ? j : null;
 }
 
 /** False for a piece of something longer: an email address, a web address, a price, a hashtag. */
-function standsAlone(words: Word[], first: number, past: number): boolean {
+function standsAlone(words: Word[], first: number, past: number, told: boolean): boolean {
   const before = words[first - 1];
   if (before && words[first]?.gap === '' && first > 0) {
-    if (before.isWord || '.@#£$€%&\\?~'.includes(before.text)) return false;
-    if ('/+'.includes(before.text) && !looksLikeCode(words[first - 2], before.gap)) return false;
+    if (before.isWord || '.@£$€%&\\?~'.includes(before.text) || (before.text === '#' && !told)) return false;
+    if ('/+'.includes(before.text) && words[first - 2]?.low !== 'w' && !looksLikeCode(words[first - 2], before.gap)) return false;
   }
   const after = words[past];
   if (after?.gap === '') {

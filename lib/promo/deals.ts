@@ -30,7 +30,7 @@ const CASH = new RegExp(MONEY, 'g');
 const SPEND_FIRST = new RegExp(String.raw`\b(?:spend|spending|spent)(?: over| more than| at least| just| a minimum of)? (${MONEY})(?:\+| or more| or over)?,?(?: online| in[- ]store| with us| today| this \w+)?,?(?: and| to| &| -|:)?(?: we'll| you'll| you| we)?(?: (?:save|get|receive|take|enjoy|give|knock))*(?: you| an?| extra| back)* $`);
 
 /** What may stand right before an amount: "up to", "an extra", "save up to". */
-const LEAD_IN = /(?:\b(up to|upto|as much as|at least|over) )?(?:\b(?:an?|your|our|the|this|another|with|get|take|enjoy|claim) )*(?:\b(extra|further|additional|another|flat|massive|huge|whopping|exclusive|special|big|cool|sweet) )?$/;
+const LEAD_IN = /(?:(?<![\w-])(up to|upto|as much as|at least|over) )?(?:(?<![\w-])(?:an?|your|our|the|this|another|with|get|take|enjoy|claim) ){0,6}(?:(?<![\w-])(extra|further|additional|another|flat|massive|huge|whopping|exclusive|special|big|cool|sweet) )?$/;
 const SAVING = /\b(?:sav(?:e|es|ing|ings)|slash(?:ed)?|reduced|cut|knock(?:ed|ing)?|drop(?:ped)?|discount|discounts?|reduction)(?: (?:of|by|you|yourself|a|an|another|extra|further|additional|up|to|at|least|over|even|more|as|much|the|is|are|today))* $|\bdiscounts?: $/;
 
 // Where the words after "20% off" stop being about what is cheaper.
@@ -53,14 +53,34 @@ const AFTER_AND = new Set(['get', 'free', 'receive', 'enjoy', 'save', 'we', 'we\
 const ORDER_WORDS = '(?:orders?|purchases?|spends?|shops?|baskets?|bills?|transactions?|bookings?|stays?|meals?|deliver(?:y|ies)|items?|everything|menu|food|groceries)';
 
 const FREE_POST = /\bfree (?:(?:uk|u\.k\.|us|standard|express|next|day|next-day|named|home|worldwide|international|local|same|same-day|tracked|priority|first|class|premium|ground|economy|two-day|2-day|nationwide|mainland|weekend|saturday|evening|click|and|&|collect|returns) ){0,4}(delivery|deliveries|shipping|postage|p&p|p & p)\b/g;
-const BUY_GET = new RegExp(String.raw`\bbuy (?:any )?(${NUMBER_WORDS}|\d{1,2}),? (?:and )?get (?:the |your |a |an )?(${NUMBER_WORDS}|\d{1,2}|another|second|2nd|third|3rd|next)(?: one| item| pair)? (free|half[- ]price|half off|(?:for )?(\d{1,2})% off|for (?:just |only )?(?:£1|1p|\$1|€1))`, 'g');
+const BUY_GET = new RegExp(String.raw`\b(?:buy|book|order|choose|pick|hire|bring) (?:any )?(${NUMBER_WORDS}|\d{1,2})(?: [a-z][a-z-]*){0,6},? (?:and )?(?:we'll )?get (?:the |your |a |an )?(${NUMBER_WORDS}|\d{1,2}|another|second|2nd|third|3rd|next)(?: one| item| pair)? (free|half[- ]price|half off|(?:for )?(\d{1,2})% off|for (?:just |only )?(?:£1|1p|\$1|€1))`, 'g');
 const BOGO = /\bbogo(f?)\b(?: (free|half[- ]price|50% off|\d{1,2}% off))?/g;
 const N_FOR_M = new RegExp(String.raw`(?<![\w.,£$€-])(\d{1,2}|${NUMBER_WORDS})[ -]for[ -](?:the price of )?(\d{1,2}|${NUMBER_WORDS})\b(?![%:.,]?\d| ?(?:people|guests|nights?|days?|weeks?|hours?|hrs?|mins?|minutes?|months?|years?|adults|persons?|pm|am|%|off))`, 'g');
-const N_FOR_CASH = new RegExp(String.raw`(?<![\w.,£$€-])(?:any )?(\d{1,2}|${NUMBER_WORDS})((?: [a-z]+){0,2}) for (?:only |just )?(${MONEY})`, 'g');
+const N_FOR_CASH = new RegExp(String.raw`(?<![\w.,£$€-])(?:any )?(\d{1,3}|${NUMBER_WORDS})((?: [a-z]+){0,2}) for (?:only |just )?(${MONEY})`, 'g');
+// "6 bottles for the price of 4", "100GB for the price of 20GB"
+const FOR_PRICE_OF = new RegExp(String.raw`(?<![\w.,£$€-])(\d{1,3}|${NUMBER_WORDS})((?: ?gb)|(?: [a-z]+){0,2}) for the price of (?:just |only )?(\d{1,3}|${NUMBER_WORDS})(?: ?gb)?\b(?![%.,]?\d)`, 'g');
+const STAY_PAY = new RegExp(String.raw`\bstay (?:for )?(\d|${NUMBER_WORDS})(?: nights?)?,?(?: and| but)?(?: only)? pay (?:for )?(?:just |only )?(\d|${NUMBER_WORDS})\b`, 'g');
+const SLANG = /(?<![\w£$€.,])(?:an? )?(fiver|tenner|\d{1,2}p)( off\b| discount\b)/g;
+const SLANG_CASH: Record<string, string> = { fiver: '£5', tenner: '£10' };
+const FRACTION = /(?<![\w£$€.,/])(up to |an extra |extra )?(?:(?:a |an |one[- ])?(third|quarter)|two[- ](thirds)|(1\/[34]|2\/3)|([⅓¼⅔])) off\b/g;
+const FRACTIONS: Record<string, [name: string, percent: string]> = {
+  third: ['a third', '33%'], quarter: ['a quarter', '25%'], thirds: ['two thirds', '66%'], '1/3': ['1/3', '33%'], '1/4': ['1/4', '25%'], '2/3': ['2/3', '66%'], '⅓': ['a third', '33%'], '¼': ['a quarter', '25%'], '⅔': ['two thirds', '66%'],
+};
 const HALF_PRICE = /\b(?:half[- ]price|half off|1\/2 price)\b/g;
 const POINTS = /\b(?:(double|triple|quadruple|\d{1,2}x|\d{1,2} times)(?: the)?|(\d{1,3}(?:,\d{3})+|\d{2,6}) (?:bonus|extra|free)|(?:earn|collect|get|worth|claim) (?:an extra |up to )?(\d{1,3}(?:,\d{3})+|\d{2,6}))(?: [a-z]+)? points\b/g;
-const MONTHS_FREE = new RegExp(String.raw`\b(?:(?:your |the )?(first|next|1st) (?:(\d{1,2}|${NUMBER_WORDS}) )?(months?|box|week|weeks|order|class|classes|delivery|bag|year|session|lesson|issue|visit|coffee|drink)(?: is| are)?(?: absolutely| completely)? (?:free|on us|on the house)|(\d{1,2}|${NUMBER_WORDS})(?: whole| full)? (months?|weeks?|days|classes|boxes|issues|nights?|meals) (?:for )?free)\b`, 'g');
-const FREE_THING = /\bfree ((?:[a-z][a-z'&-]{1,15} ){0,3}?(?:gift|gifts|sample|samples|drink|drinks|coffee|coffees|dessert|desserts|starter|starters|pudding|side|pizza|bottle|tote bag|tote|mug|trial|upgrade|breakfast|glass of [a-z]+|bottle of [a-z]+|candle|book|class|consultation|installation|fitting|returns kit|treat|cake|cookie|doughnut|donut|burger|fries|wine|cocktail|prosecco|set|bag|case|charger|headphones|month|week|box|lunch|meal|kids' meal|entry|parking))\b/g;
+const MONTHS_FREE = new RegExp(String.raw`\b(?:(?:your |the )?(first|next|1st) (?:(\d{1,2}|${NUMBER_WORDS}) )?(months?|box|week|weeks|order|class|classes|delivery|bag|year|session|lesson|issue|visit|coffee|drink|loaf|pizza|pint|round|cut|ride|meal|bottle|case|refill|treatment|film|game|photo|print)(?: is| are)?(?: absolutely| completely)? (?:free|on us|on the house)|(\d{1,2}|${NUMBER_WORDS})(?: whole| full)? (months?|weeks?|days|classes|boxes|issues|nights?|meals) (?:for )?free)\b`, 'g');
+const FREE_THING = /\b(?:free|complimentary) ((?:[a-z][a-z'&-]{1,15} ){0,3}?(?:pass|passes|pastry|plant|plants|service|lipstick|lunch|gift|gifts|sample|samples|drink|drinks|coffee|coffees|dessert|desserts|starter|starters|pudding|side|pizza|bottle|tote bag|tote|mug|trial|upgrade|breakfast|glass of [a-z]+|bottle of [a-z]+|candle|book|class|consultation|installation|fitting|returns kit|treat|cake|cookie|doughnut|donut|burger|fries|wine|cocktail|prosecco|set|bag|case|charger|headphones|month|week|box|lunch|meal|kids' meal|entry|parking))\b/g;
+/** "a free candle when you spend £40", "free pastry with code X": anything at all, when it says how to get it. */
+const FREE_IF = /\b(?:free|complimentary) ((?:[a-z][a-z'-]{2,15} ){0,2}[a-z][a-z'-]{2,15})(?= (?:with (?:every|any|your|all|orders?|code|the code|promo|purchases?|this)|when you|if you|worth|using|on orders|for every|on us)\b)/g;
+/** "gluten free", "feel free": nothing is being given away. */
+const NOT_GIVEN = /\b(?:gluten|sugar|dairy|fat|caffeine|alcohol|cruelty|tax|duty|risk|hands|stress|hassle|plastic|pain|feel|nut|wheat|toll|rent|debt|smoke|oil|crease|iron|guilt|meat|egg|lactose|carbon|ad|set|be|is|are) $/;
+const NOT_A_GIFT = /^(?:to|from|of|for|and|or|time|account|app|returns|cancellation|as|range|spirit|standing|flow|kick|will|with|when|if|delivery|shipping|postage)\b/;
+/** "Dessert is on us", "we'll cover the postage" */
+const ON_US = /\b(?:(?:your |the |some |a )?(postage|delivery|shipping|dessert|pudding|coffee|tea|drinks?|breakfast|brunch|lunch|dinner|fizz|wine|starters?|sides?|parking|cake|gift[- ]wrap(?:ping)?|treats?|popcorn|snacks?)(?: is| are|'s)? (?:on us|on the house)|we'll (?:cover|pay|pay for) (?:the |your )?(postage|delivery|shipping|parking)|no (postage|delivery|shipping) (?:charges?|fees?|costs?)|upgrade you for (?:free|nothing))\b/g;
+const NO_FEE = /\bno (joining|booking|admin|set-?up|sign-?up|activation|service|membership) fees?\b/g;
+/** "Switch to us and get £175" */
+const SIGN_UP_CASH = new RegExp(String.raw`\b(switch|open an? (?:[a-z]+ ){0,2}account|join|sign up)\b[^.!?\n£$€]{0,50}\b(?:get|earn|claim|receive|bag|pocket)(?: an?| up to| your| a free)? (${MONEY})`, 'g');
+const YOURS_WAITING = new RegExp(String.raw`\byour (${MONEY}|\d{1,2}%) (?:is|are) (?:waiting|inside|ready|here|still|going|about to|nearly|almost|yours)`, 'g');
 const KIDS_FREE = /\bkids (?:eat|go|stay|travel|get in) (?:for )?free\b/g;
 const CASHBACK = /^ ?(?:cash ?back|back in points)\b/;
 const FROM_PRICE = new RegExp(String.raw`\b(?:from|for)(?: only| just)? (${MONEY})( ?(?:pp|per person|each|a month|\/month|per month|p\/m|return|one[- ]way|per night|a night))?`, 'g');
@@ -73,7 +93,7 @@ export function findDeals(page: Page): Deal[] {
   const { low, text } = page;
   const deals: Deal[] = [];
   const add = (at: number, end: number, kind: DealKind, amount: string, headline: string, detail = 0) => {
-    if (deals.length < MAX_DEALS) deals.push({ at, end, kind, amount, numbers: headline.match(/\d+/g) ?? [], headline: shorten(headline), detail });
+    if (deals.length < MAX_DEALS) deals.push({ at, end, kind, amount, numbers: `${headline} ${amount}`.match(/(?<![\w-])\d+(?![\w-])/g) ?? [], headline: shorten(headline), detail });
   };
 
   let looked = 0;
@@ -135,6 +155,7 @@ export function findDeals(page: Page): Deal[] {
       use(m);
     }
   };
+  const isKnown = (m: RegExpExecArray) => deals.some((d) => d.at < m.index + m[0].length && d.end > m.index);
   each(BUY_GET, (m) => {
     const what = m[4] ? `${m[4]}% off` : (m[3] ?? '').replace('half-price', 'half price').replace('half off', 'half price');
     add(m.index, m.index + m[0].length, 'multibuy', `${m[1]}+${m[2]} ${what}`, `Buy ${m[1]} get ${m[2]} ${what}`, 1);
@@ -150,6 +171,27 @@ export function findDeals(page: Page): Deal[] {
     if (n === '1' || /\b(?:only|of|people|just|at|and)\b/.test(what)) return;
     const cash = asPrinted(page, m.index + m[0].length - (m[3] ?? '').length, m[3] ?? '');
     add(m.index, m.index + m[0].length, 'multibuy', `${n} for ${cash}`, `${n}${what ? ` ${what}` : ''} for ${cash}`);
+  });
+  each(FOR_PRICE_OF, (m) => {
+    const [n, k] = [COUNT[m[1] ?? ''] ?? m[1] ?? '', COUNT[m[3] ?? ''] ?? m[3] ?? ''];
+    const what = (m[2] ?? '').trimEnd();
+    if (Number(n) > Number(k) && Number(k) > 0) add(m.index, m.index + m[0].length, 'multibuy', `${n} for ${k}`, `${n}${what.replace(/ ?gb$/, 'GB')} for the price of ${k}`, 1);
+  });
+  each(STAY_PAY, (m) => {
+    const [n, k] = [COUNT[m[1] ?? ''] ?? m[1] ?? '', COUNT[m[2] ?? ''] ?? m[2] ?? ''];
+    if (Number(n) > Number(k)) add(m.index, m.index + m[0].length, 'multibuy', `${n} for ${k}`, `Stay ${n} nights, pay for ${k}`, 1);
+  });
+  each(SLANG, (m) => {
+    const scope = scopeAfter(page, m.index + m[0].length);
+    const cash = SLANG_CASH[m[1] ?? ''] ?? m[1] ?? '';
+    add(m.index, Math.max(scope.end, m.index + m[0].length), 'money', cash, `${cash} off${scope.words}`, scope.words ? 1 : 0);
+  });
+  each(FRACTION, (m) => {
+    const [name, percent] = FRACTIONS[m[2] ?? m[3] ?? m[4] ?? m[5] ?? ''] ?? ['', ''];
+    if (!name) return;
+    const scope = scopeAfter(page, m.index + m[0].length);
+    const lead = m[1]?.startsWith('up') ? 'Up to ' : m[1] ? 'Extra ' : '';
+    add(m.index, Math.max(scope.end, m.index + m[0].length), 'percent', percent, `${lead}${lead ? name : capital(name)} off${scope.words}`, scope.words ? 1 : 0);
   });
   each(HALF_PRICE, (m) => {
     // "half price" on its own is a deal of its own, not the end of "buy one get one half price"
@@ -175,8 +217,30 @@ export function findDeals(page: Page): Deal[] {
     add(m.index, m.index + m[0].length, 'gift', headline.toLowerCase(), m[1] === 'next' ? headline.replace('First', 'Next') : headline, 1);
   });
   each(FREE_THING, (m) => {
-    const over = thresholdAfter(page, m.index + m[0].length);
-    add(m.index, m.index + m[0].length, 'gift', `free ${m[1]}`, `Free ${m[1]}${over ? ` when you spend ${over}` : ''}`, over ? 1 : 0);
+    const end = m.index + m[0].length;
+    const over = low.startsWith(' worth', end) ? null : thresholdAfter(page, end); // "worth £10" is what the gift costs
+    add(m.index, end, 'gift', `free ${m[1]}`, `Free ${m[1]}${over ? ` when you spend ${over}` : ''}`, over ? 1 : 0);
+  });
+  each(FREE_IF, (m) => {
+    if (NOT_A_GIFT.test(m[1] ?? '') || NOT_GIVEN.test(low.slice(Math.max(0, m.index - 12), m.index)) || isKnown(m)) return;
+    add(m.index, m.index + m[0].length, 'gift', `free ${m[1]}`, `Free ${m[1]}`, 0);
+  });
+  each(ON_US, (m) => {
+    if (isKnown(m)) return;
+    const post = [m[1], m[2], m[3]].find((w) => w && /^(?:postage|delivery|shipping)$/.test(w));
+    const what = post ?? m[1] ?? m[2] ?? 'upgrade';
+    add(m.index, m.index + m[0].length, post ? 'delivery' : 'gift', post ? 'free delivery' : `free ${what}`, `Free ${what}`);
+  });
+  each(NO_FEE, (m) => add(m.index, m.index + m[0].length, 'gift', `no ${m[1]} fee`, `No ${m[1]} fee`));
+  each(SIGN_UP_CASH, (m) => {
+    const cash = asPrinted(page, m.index + m[0].length - (m[2] ?? '').length, m[2] ?? '');
+    const how = m[1]?.startsWith('open') ? 'open an account' : (m[1] ?? '');
+    add(m.index + m[0].length - (m[2] ?? '').length, m.index + m[0].length, 'voucher', cash, `${cash} when you ${how}`, 1);
+  });
+  each(YOURS_WAITING, (m) => {
+    const cash = asPrinted(page, m.index, m[1] ?? '');
+    const isPercent = cash.endsWith('%');
+    add(m.index, m.index + m[0].length, isPercent ? 'percent' : 'voucher', cash, isPercent ? `${cash} off` : `${cash} to spend`);
   });
   each(KIDS_FREE, (m) => add(m.index, m.index + m[0].length, 'gift', 'kids free', capital(m[0]), 1));
   each(SALE, (m) => add(m.index, m.index + m[0].length, 'sale', m[2] ?? '', capital((m[2] ?? '').replace(/\b(black friday|cyber monday|boxing day|new year|january|easter|christmas|memorial day|labor day|presidents' day|vip)\b/g, title))));

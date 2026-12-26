@@ -20,6 +20,8 @@ export interface Api {
   sync(): Promise<SyncResult>;
   /** Connects one more mailbox, or signs in again to the one given. The real one leaves for Microsoft. */
   connect(accountId?: string): Promise<void>;
+  /** A brand new address on the site's own domain. */
+  getAddress(): Promise<Account>;
   updateAccount(id: string, change: { nickname?: string | null; color?: number }): Promise<Account>;
   disconnect(id: string): Promise<void>;
   rescan(id: string): Promise<void>;
@@ -62,6 +64,7 @@ export function webApi(): Api {
       // The page is on its way out. Never finishing keeps the button busy until it is gone.
       await new Promise(() => undefined);
     },
+    getAddress: () => call('POST', '/api/accounts', {}),
     updateAccount: (account, change) => call('PATCH', `/api/accounts/${id(account)}`, change),
     disconnect: async (account) => void (await call('DELETE', `/api/accounts/${id(account)}`)),
     rescan: async (account) => void (await call('POST', `/api/accounts/${id(account)}/rescan`, {})),

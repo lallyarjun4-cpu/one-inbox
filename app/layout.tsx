@@ -5,7 +5,7 @@ import './screens.css';
 
 export const metadata: Metadata = {
   title: 'One Inbox',
-  description: 'All your Outlook mail in one inbox, and every promo code in one place.',
+  description: 'All your mail in one inbox, and every promo code in one place.',
   appleWebApp: { capable: true, title: 'One Inbox' },
   formatDetection: { telephone: false, address: false, email: false },
 };

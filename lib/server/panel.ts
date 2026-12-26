@@ -2,8 +2,9 @@
 //
 // Plain messages without embeds, because some servers don't let bots post those.
 
-import type { Account, MessageSummary, Offer } from '../types.ts';
+import type { Account, Me, MessageSummary, Offer } from '../types.ts';
 import { earliestToday } from './clock.ts';
+import { dayName as fullDay, type OwnAddress } from './own.ts';
 import { oneLine } from './text.ts';
 
 export interface BotMessage {
@@ -59,6 +60,9 @@ export function say(content: string, ...rows: (Button | Picker)[][]): BotMessage
   };
 }
 
+/** The ways to get mail in here that work on this site. */
+export type Ways = Me['canAdd'];
+
 /** Who reads a message, and where its links go. */
 export interface Reader {
   site: string;
@@ -74,25 +78,50 @@ const button = (label: string, id: string, options: Partial<Button> = {}): Butto
 const link = (label: string, url: string): Button => ({ type: 2, style: 5, label, url });
 
 /** The message with the buttons, in the channel for everybody. */
-export function panel(site: string): BotMessage {
+export function panel(site: string, ways: Ways): BotMessage {
   return say(
     [
       '**One Inbox**',
-      'Every promo code from all your Outlook mailboxes, in one place.',
+      'All your emails and every promo code in them, in one place.',
       '',
-      '**Add email** first. You sign in on Microsoft’s own page, once for each mailbox you have.',
+      ...(ways.own ? ['**Get an email** makes you a brand new address. What is sent to it shows up in your inbox here by itself.'] : []),
+      ...(ways.outlook || !ways.own ? ['**Add email** connects your own Outlook. You sign in on Microsoft’s own page, once for each mailbox you have.'] : []),
       '**Grab promo codes** gives you the new ones. Once you have seen them they move to **Past promos**.',
       'The **website** shows everything at a glance.',
       '',
       'Only you can see what the buttons show you.',
     ].join('\n'),
     [
+      ...(ways.own ? [button('Get an email', 'new', { style: 1 })] : []),
       button('Grab promo codes', 'grab', { style: 1 }),
       button('Past promos', 'past'),
       button('My inbox', 'inbox'),
-      button('Add email', 'add'),
-      link('Website', `${site}/`),
     ],
+    [...(ways.outlook || !ways.own ? [button('Add email', 'add')] : []), link('Website', `${site}/`)],
+  );
+}
+
+/** What the other buttons answer somebody without a mailbox, when this site can make them one. */
+export function getEmail(to: Reader, outlook: boolean): BotMessage {
+  return say(
+    '**You don’t have an email here yet**\n\nPress the button and you get a brand new address. Emails sent to it show up here and on the website by themselves.',
+    [button('Get an email', 'new', { style: 1 }), ...(outlook ? [link('Connect my Outlook', microsoft(to))] : [])],
+  );
+}
+
+/** Their address on this site's own domain, new or not. */
+export function ownAddress({ address, closesAt, isNew }: OwnAddress, { site }: Reader): BotMessage {
+  return say(
+    [
+      isNew ? '**Your new email address**' : '**Your email address**',
+      asAddress(address),
+      [
+        `It is yours until **${fullDay(closesAt)}**. Then it closes, its emails go, and nobody else ever gets it.`,
+        'It only receives emails. The newest 300 are kept.',
+        'Whoever runs this site could get at what is stored here, so don’t use it for banks or anything you can’t afford to lose.',
+      ].join('\n'),
+    ].join('\n\n'),
+    [button('My inbox', 'inbox', { style: 1 }), button('Grab promo codes', 'grab'), link('Website', `${site}/`)],
   );
 }
 
@@ -206,7 +235,9 @@ function notes(accounts: Account[], to: Reader): string[] {
     locked.length > 1
       ? `Microsoft wants you to sign in again to ${locked.length} of your mailboxes. Press Add email to do that.`
       : first && `Microsoft wants you to sign in to ${plain(nameOf(first), 40)} again: [Sign in](<${microsoft(to, first)}>)`;
+  const closing = accounts.find(({ closesAt }) => closesAt && Date.parse(closesAt) - Date.now() < 14 * 86_400_000);
   return [
+    ...(closing ? [`${asAddress(closing.email)} closes on ${fullDay(new Date(closing.closesAt!))}. If you log in anywhere with it, change the email address there first.`] : []),
     ...(accounts.some((account) => account.status === 'syncing') ? ['Your older emails are still being read. There may be more in a few minutes.'] : []),
     ...(again ? [again] : []),
   ];
@@ -230,6 +261,8 @@ const moment = (iso: string, style: 'R' | 'D') => `<t:${Math.floor(Date.parse(is
 function dayName(day: string): string {
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 }
+
+const asAddress = (address: string) => `\`${address}\``;
 
 /** Easy to pick out and to copy. Backslashes would show up in here, so nothing is escaped. */
 const asCode = (code: string) => `\`${oneLine(code.replaceAll('`', ''), 60)}\``;

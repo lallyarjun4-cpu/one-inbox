@@ -59,7 +59,7 @@ const connect = (browser = it.world.browser()) => browser.post<{ error?: { messa
 test('connecting tells Discord about /setup and where the site is', async () => {
   await db.query('delete from one_inbox.site');
   expect((await connect()).status).toBe(200);
-  expect(it.world.discord.commands.map((command) => command.name)).toEqual(['setup']);
+  expect(it.world.discord.commands.map((command) => command.name)).toEqual(['setup', 'email']);
   expect(it.world.discord.endpoint).toBe(`${SITE}/api/discord`); // Discord tried it first
   expect((await db.query('select endpoint from one_inbox.site'))[0]).toEqual({ endpoint: `${SITE}/api/discord` });
 });

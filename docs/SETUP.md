@@ -10,6 +10,25 @@ The website is already online. It still needs four values that only you can fetc
 
 The times are estimates.
 
+## Email addresses from the bot
+
+The bot can make each member a brand new email address, on a web address (a domain) that you own. This works **without the Microsoft app**: with this and step 1 done, the site opens. Microsoft is only needed for people to add their own Outlook.
+
+Use a domain you don't use for anything else. If somebody misuses an address, mail from everything on that domain can end up in spam.
+
+1. Buy a domain at <https://domains.cloudflare.com>. Bought there, nothing needs moving.
+2. At Cloudflare open the domain, then **Email**, then **Email Routing**, and switch it on. Let it add the records it asks for.
+3. Under **Email Workers** (or **Workers & Pages**) make a new worker called `one-inbox-mail`. Replace its code with [mail-worker.js](mail-worker.js) and press **Deploy**.
+4. In the worker's **Settings**, under **Variables and Secrets**, add `SITE` (your site's address, starting with https:// and without a slash at the end) and `MAIL_SECRET` (type Secret, at least 32 random characters).
+5. Back in **Email Routing**, under **Routing rules**, edit the **Catch-all address**: action **Send to a Worker**, worker `one-inbox-mail`, and switch it on.
+6. At Vercel fill in `MAIL_DOMAIN` (the domain, such as example.com) and `MAIL_SECRET` (the same text as in the worker). Redeploy.
+7. In Discord, type `/setup` again in your channel. The new message has **Get an email**. Delete the old message.
+8. Press it, and send an email to your new address from anywhere. It should be under **My inbox** within a minute.
+
+**The rules.** One address for each member, for six months. It only receives. A closed address is never given to anybody else. At most 100 can be open at once, and each keeps its newest 300 emails or about 4 MB, so a free database doesn't fill up. Emails over 2.5 MB are refused.
+
+**If somebody misuses theirs**, type `/email`, pick the member and set `allowed` to False. Only you can do that.
+
 ## Before you start
 
 **You need:**

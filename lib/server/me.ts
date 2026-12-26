@@ -5,6 +5,8 @@ import { readAccounts, toAccount } from './accounts.ts';
 import { db } from './db.ts';
 import { Problem } from './http.ts';
 import { countCodes } from './offers.ts';
+import { makesAddresses } from './own.ts';
+import { connectsOutlook } from './settings.ts';
 
 interface PersonRow {
   id: string;
@@ -35,6 +37,7 @@ export async function readMe(userId: string, today: string): Promise<Me> {
       promosUnread: mailboxes.reduce((sum, mailbox) => sum + mailbox.unread_promos, 0),
       codes,
     },
+    canAdd: { outlook: connectsOutlook(), own: makesAddresses() && !mailboxes.some(({ kind }) => kind === 'own') },
     sharing: person.sharing,
   };
 }

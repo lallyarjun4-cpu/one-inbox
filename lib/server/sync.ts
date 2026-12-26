@@ -22,7 +22,7 @@ const NEWEST = `/me/mailFolders/inbox/messages?$select=${FIELDS}&$orderby=receiv
  *  what it is waiting for. However small the budget, a silent Outlook can make that take 20 seconds. */
 export async function syncPerson(userId: string, budget = 25_000): Promise<SyncResult> {
   const rows = await db.query<{ id: string }>(
-    'select id from one_inbox.accounts where user_id = $1 order by lock_until nulls first, created_at',
+    `select id from one_inbox.accounts where user_id = $1 and kind = 'outlook' order by lock_until nulls first, created_at`,
     [userId],
   );
   return checkAll(rows.map((row) => row.id), budget);
@@ -31,7 +31,7 @@ export async function syncPerson(userId: string, budget = 25_000): Promise<SyncR
 /** Checks everybody's, as many as fit. The ones left over come first the next time. */
 export async function syncEverybody(budget: number): Promise<SyncResult> {
   const rows = await db.query<{ id: string }>(
-    `select id from one_inbox.accounts where status <> 'reconnect' order by lock_until nulls first, created_at limit 2000`,
+    `select id from one_inbox.accounts where status <> 'reconnect' and kind = 'outlook' order by lock_until nulls first, created_at limit 2000`,
   );
   return checkAll(rows.map((row) => row.id), budget);
 }
@@ -42,7 +42,7 @@ export async function startOver(userId: string, accountId: string): Promise<void
   await db.query(
     `update one_inbox.accounts set sync_link = null, sync_loading = true, sync_round = sync_round + 1,
        lock_id = null, lock_until = null
-     where id = $1 and user_id = $2`,
+     where id = $1 and user_id = $2 and kind = 'outlook'`,
     [accountId, userId],
   );
 }

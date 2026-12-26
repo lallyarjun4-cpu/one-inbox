@@ -30,13 +30,15 @@ export function readActionRequest(body: Record<string, unknown>): ActionRequest 
 interface Row {
   id: string;
   account_id: string;
+  kind: 'outlook' | 'own';
   outlook_id: string;
   from_address: string;
 }
 
 export async function act(userId: string, { ids, action, always }: ActionRequest): Promise<ActionResult> {
   const rows = await db.query<Row>(
-    'select id, account_id, outlook_id, from_address from one_inbox.messages where user_id = $1 and id = any($2::uuid[])',
+    `select m.id, m.account_id, a.kind, m.outlook_id, m.from_address
+     from one_inbox.messages m join one_inbox.accounts a on a.id = m.account_id where m.user_id = $1 and m.id = any($2::uuid[])`,
     [userId, ids.filter(isUuid)],
   );
   const failures = new Map<string, string>(); // id of the email: what went wrong
@@ -44,9 +46,14 @@ export async function act(userId: string, { ids, action, always }: ActionRequest
   if (box) {
     await sort(userId, rows, box, always === true);
   } else {
+    // Mail to the site's own addresses is only here, so there is nobody to ask first.
+    for (const accountId of new Set(rows.filter((row) => row.kind === 'own').map((row) => row.account_id))) {
+      await changeHere(accountId, rows.filter((row) => row.account_id === accountId).map((row) => row.id), action);
+    }
+    const outlooks = rows.filter((row) => row.kind === 'outlook');
     const until = Date.now() + PATIENCE;
     await Promise.all(
-      [...new Set(rows.map((row) => row.account_id))].map((accountId) =>
+      [...new Set(outlooks.map((row) => row.account_id))].map((accountId) =>
         changeInOutlook(accountId, rows.filter((row) => row.account_id === accountId), action, until, failures),
       ),
     );
@@ -57,6 +64,16 @@ export async function act(userId: string, { ids, action, always }: ActionRequest
     done: ids.filter((id) => !failures.has(id)),
     failed: [...failures].map(([id, message]) => ({ id, message })),
   };
+}
+
+async function changeHere(accountId: string, ids: string[], action: MessageAction): Promise<void> {
+  await transaction(async (tx) => {
+    if (!(await holdMailboxes(tx, 'id', accountId))) return;
+    await tx.query(
+      `update one_inbox.messages set place = coalesce($2, place), is_read = coalesce($3, is_read), touched_at = now() where id = any($1::uuid[])`,
+      [ids, PLACE[action] ?? null, action === 'read' ? true : action === 'unread' ? false : null],
+    );
+  });
 }
 
 /** Outlook first. Our own copy only changes for what Outlook has agreed to. */

@@ -17,6 +17,8 @@ export type AccountStatus =
 
 export interface Account {
   id: string;
+  kind: 'outlook' | 'own'; // own: made by this site, on its own domain. It can only receive
+  closesAt: string | null; // ISO time an address of the site's own stops working
   email: string;
   nickname: string | null; // what the person calls this mailbox, if they named it
   color: number; // 0 to 11, an index into the mailbox colours
@@ -43,6 +45,7 @@ export interface Me {
   accounts: Account[]; // oldest connection first
   settings: Settings;
   counts: Counts;
+  canAdd: { outlook: boolean; own: boolean }; // connect an Outlook mailbox, get an address made here
   sharing: boolean; // there is a Discord channel to share codes in
 }
 
@@ -76,6 +79,7 @@ export interface MessageDetail extends MessageSummary {
   html: string; // straight from the sender. NOT safe: the screen cleans it before showing it
   attachments: Attachment[];
   outlookUrl: string | null; // opens the email in Outlook on the web
+  canReply: boolean; // the site's own addresses can only receive
   why: string | null; // why it was sorted into Promos, in plain words
 }
 
@@ -177,7 +181,7 @@ export interface SetupItem {
 }
 
 export interface SetupStatus {
-  ready: boolean; // every setting works and a Discord server has been chosen
+  ready: boolean; // all it needs works, and a Discord server has been chosen
   items: SetupItem[];
   microsoftRedirect: string; // the exact addresses to paste into Microsoft's and Discord's app pages
   discordRedirect: string;

@@ -105,7 +105,7 @@ export function EmailBody({ html, attachments, pictures, onHeldBack }: EmailBody
     <div ref={box} style={themeProbe}>
       {email === 'broken' && (
         <div className="notice" role="alert">
-          <p>This email can’t be shown here. Open it in Outlook to read it.</p>
+          <p>This email can’t be shown here.</p>
         </div>
       )}
       {page && (
@@ -123,7 +123,7 @@ export function EmailBody({ html, attachments, pictures, onHeldBack }: EmailBody
         <div className="notice">
           <p>
             {whole
-              ? 'The rest is too long to show here. Open it in Outlook to read all of it.'
+              ? 'The rest is too long to show here.'
               : page.cut === 'earlier'
                 ? 'The earlier messages are very long. Some of them were left out.'
                 : 'This is a very long email. This is the first part.'}

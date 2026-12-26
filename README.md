@@ -8,10 +8,11 @@ One Inbox is a website and a bot for the members of one Discord server. Members 
 
 ## What it does
 
+- Makes each member a brand new email address, if whoever runs it has a domain for that. One each, for six months, and it only receives.
 - Shows all your mailboxes as one inbox. You can read, search, reply, archive and delete.
 - Sorts emails that are selling something into a second inbox, Promos.
 - Lists the promo codes it finds in any email, ready to copy.
-- Puts five buttons in a Discord channel: Grab promo codes, Past promos, My inbox, Add email and Website. The answers are only shown to whoever pressed.
+- Puts buttons in a Discord channel: Get an email, Grab promo codes, Past promos, My inbox, Add email and Website. The answers are only shown to whoever pressed.
 - Posts a code in that channel when a member chooses to share it.
 
 ## What it doesn't do
@@ -32,7 +33,7 @@ Everything is in the site's own Postgres database (at Supabase, if you follow th
 - **Choices:** codes seen, used, removed or shared, and which senders always go where.
 - **The site:** its Discord app, server and channel.
 
-The full text of an email and its attachments are never stored. They are fetched from Outlook when somebody opens the email.
+The full text of an Outlook email and its attachments are never stored. They are fetched from Outlook when somebody opens the email. Emails sent to an address made by the site have no other home, so those are stored whole, encrypted, until the address closes.
 
 What the bot answers passes through Discord: codes, and who the newest emails are from and what they are about. Never what an email says.
 

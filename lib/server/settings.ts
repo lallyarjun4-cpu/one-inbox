@@ -42,7 +42,29 @@ const CHECKS = {
     if (appSecret.length < SHORTEST_SECRET) return `This is too short. Use at least ${SHORTEST_SECRET} random characters.`;
     return null;
   },
+  MAIL_DOMAIN() {
+    const { mailDomain } = env();
+    if (!mailDomain) return 'The web address you bought for the email addresses, such as example.com.';
+    if (!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(mailDomain) || mailDomain.length > 200) return 'This is not a web address. It should look like example.com, without https:// or an @.';
+    return null;
+  },
+  MAIL_SECRET() {
+    const { mailSecret } = env();
+    if (!mailSecret) return `Make up another long random text of at least ${SHORTEST_SECRET} characters. The mail program at Cloudflare needs the same one.`;
+    if (mailSecret.length < SHORTEST_SECRET) return `This is too short. Use at least ${SHORTEST_SECRET} random characters.`;
+    return null;
+  },
 };
+
+/** Two ways to get mail in here. The site needs one of them, and can have both. */
+export const WAYS_IN = {
+  outlook: ['MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET'],
+  own: ['MAIL_DOMAIN', 'MAIL_SECRET'],
+} as const satisfies Record<string, readonly (keyof typeof CHECKS)[]>;
+
+export function connectsOutlook(): boolean {
+  return WAYS_IN.outlook.every((name) => !settingProblem(name));
+}
 
 export type Setting = keyof typeof CHECKS;
 export const SETTINGS = Object.keys(CHECKS) as Setting[];

@@ -60,6 +60,7 @@ test('the first time makes an empty inbox, and every time brings the name up to 
   expect(status).toBe(200);
   expect(me).toEqual({
     user: { id: expect.any(String), name: 'Alex Morgan' },
+    canAdd: { outlook: true, own: false },
     accounts: [],
     settings: { showPictures: false },
     counts: { inboxUnread: 0, promosUnread: 0, codes: 0 },

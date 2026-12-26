@@ -20,12 +20,12 @@ afterEach(() => {
 asked.headers = { host: 'localhost:3000' };
 
 const problem = (status: SetupStatus, key: string) => status.items.find((item) => item.key === key)!.problem;
-const names = ['MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET', 'DATABASE_URL', 'DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'APP_SECRET'];
+const names = ['MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET', 'DATABASE_URL', 'DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'APP_SECRET', 'MAIL_DOMAIN', 'MAIL_SECRET'];
 
 describe('with a database', () => {
   let world: World;
   beforeAll(async () => {
-    world = await startWorld();
+    world = await startWorld([], { MAIL_DOMAIN: 'inbox.example', MAIL_SECRET: 'only-for-tests-mail-0123456789-0123456789' });
   }, 60_000);
   afterEach(async () => {
     world.discord.fail({ times: 0, status: 500 });
@@ -73,15 +73,15 @@ describe('with a database', () => {
     for (const key of names.filter((name) => name !== 'DATABASE_URL')) {
       await withSettings({ [key]: '' }, async () => {
         const status = await setupStatus();
-        expect(status.ready).toBe(false);
+        expect(status.ready).toBe(/^(MICROSOFT|MAIL)_/.test(key)); // one way to get mail in is enough
         expect(status.items.filter(({ ok }) => !ok)).toEqual([{ key, ok: false, problem: expect.stringMatching(/^[A-Z].{20,220}\.$/) }]);
       });
     }
     await withSettings(Object.fromEntries(names.map((name) => [name, ''])), async () => {
       const status = await withSettings({ NODE_ENV: 'production' }, setupStatus);
       expect(status.items.map(({ key }) => key)).toEqual(names);
-      expect(status.items.map(({ ok }) => ok)).toEqual([false, false, false, false, false, false]);
-      expect(new Set(status.items.map(({ problem }) => problem)).size).toBe(6);
+      expect(status.items.map(({ ok }) => ok)).toEqual(names.map(() => false));
+      expect(new Set(status.items.map(({ problem }) => problem)).size).toBe(names.length);
       expect(status).toMatchObject({ ready: false, inviteUrl: null, server: null });
     });
   });

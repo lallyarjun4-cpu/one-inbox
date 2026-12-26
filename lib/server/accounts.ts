@@ -15,6 +15,7 @@ const LONGEST_NAME = 40;
 export interface AccountRow {
   id: string;
   user_id: string;
+  kind: Account['kind'];
   ms_key: string;
   email: string;
   nickname: string | null;
@@ -47,13 +48,14 @@ export async function listAccounts(userId: string): Promise<Account[]> {
   return (await readAccounts(userId)).map(toAccount);
 }
 
-type Counted = AccountRow & { unread: number; unread_promos: number; loaded: number };
+type Counted = AccountRow & { closes_at: Date | null; unread: number; unread_promos: number; loaded: number };
 
 /** The rows with their emails counted: all of somebody's mailboxes, or one of them. */
 export async function readAccounts(userId: string, accountId: string | null = null): Promise<Counted[]> {
   return db.query<Counted>(
-    `select a.*, unread.inbox as unread, unread.promos as unread_promos, seen.loaded
+    `select a.*, d.closes_at, unread.inbox as unread, unread.promos as unread_promos, seen.loaded
      from one_inbox.accounts a
+     left join one_inbox.addresses d on d.account_id = a.id
      cross join lateral (
        select count(*) filter (where box = 'inbox')::int as inbox, count(*) filter (where box = 'promos')::int as promos
        from one_inbox.messages where account_id = a.id and place = 'inbox' and not is_read
@@ -70,6 +72,8 @@ export async function readAccounts(userId: string, accountId: string | null = nu
 export function toAccount(row: Counted): Account {
   return {
     id: row.id,
+    kind: row.kind,
+    closesAt: row.closes_at?.toISOString() ?? null,
     email: row.email,
     nickname: row.nickname,
     color: row.color,

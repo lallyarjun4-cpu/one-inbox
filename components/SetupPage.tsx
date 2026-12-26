@@ -8,8 +8,9 @@ import { Stamp } from './ui/Stamp.tsx';
 
 /** What the owner sees until the site is ready for its members. */
 export function SetupPage({ status }: { status: SetupStatus }) {
-  // Microsoft's part takes longest to arrange, so the bot doesn't wait for it.
-  const settingsWork = status.items.every((item) => item.ok || item.key.startsWith('MICROSOFT_'));
+  // Getting mail in takes longest to arrange, so the bot doesn't wait for it.
+  const later = (key: string) => /^(MICROSOFT|MAIL)_/.test(key);
+  const settingsWork = status.items.every((item) => item.ok || later(item.key));
   return (
     <main className="setup">
       <p className="brand">
@@ -20,14 +21,14 @@ export function SetupPage({ status }: { status: SetupStatus }) {
 
       <section>
         <h2>1. The settings</h2>
-        <p className="hint">These go in the site’s settings at Vercel. After changing one there, redeploy the site and come back.</p>
+        <p className="hint">These go in the site’s settings at Vercel. After changing one there, redeploy the site and come back. The two for Mail let the bot make email addresses, the two from Microsoft let people add their Outlook. One of these pairs is enough.</p>
         <ul className="setup-items" role="list">
           {status.items.map((item) => (
             <li key={item.key} data-ok={item.ok || undefined}>
               <Icon name={item.ok ? 'done' : 'warning'} size={20} />
               <div>
                 <code>{item.key}</code>
-                <p className="hint">{item.ok ? (item.key.startsWith('MICROSOFT_') ? 'Looks right. The first mailbox you add is the real test.' : 'Works') : item.problem}</p>
+                <p className="hint">{item.ok ? (later(item.key) ? 'Looks right. The first email is the real test.' : 'Works') : item.problem}</p>
               </div>
             </li>
           ))}
@@ -45,7 +46,7 @@ export function SetupPage({ status }: { status: SetupStatus }) {
         {settingsWork && status.inviteUrl ? (
           <Bot inviteUrl={status.inviteUrl} />
         ) : (
-          <p className="hint">This part opens up once the settings above work. The two from Microsoft can come later.</p>
+          <p className="hint">This part opens up once the settings above work. The ones for Mail and Microsoft can come later.</p>
         )}
       </section>
 

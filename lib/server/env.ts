@@ -8,6 +8,8 @@ export interface Env {
   discordSecret: string;
   appSecret: string;
   cronSecret: string;
+  mailDomain: string; // where the site makes addresses of its own: 'inbox.example'
+  mailSecret: string;
   appUrl: string | null; // https://inbox.example, no path
   liveUrl: string | null; // the same, or what Vercel says the live site's address is
   loginBase: string;
@@ -26,6 +28,8 @@ export function env(): Env {
     discordSecret: get('DISCORD_CLIENT_SECRET'),
     appSecret: get('APP_SECRET'),
     cronSecret: get('CRON_SECRET'),
+    mailDomain: get('MAIL_DOMAIN').toLowerCase().replace(/^@/, ''),
+    mailSecret: get('MAIL_SECRET'),
     appUrl: origin(get('APP_URL')),
     liveUrl: origin(get('APP_URL')) ?? origin(get('VERCEL_PROJECT_PRODUCTION_URL')),
     loginBase: origin(get('MICROSOFT_LOGIN_BASE')) ?? 'https://login.microsoftonline.com',

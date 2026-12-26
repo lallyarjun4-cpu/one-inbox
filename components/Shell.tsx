@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { count, mailboxName } from '../lib/client/format.ts';
 import { problemWords } from '../lib/client/problems.ts';
 import { go, hrefFor, listOf, useRoute, type Route } from '../lib/client/route.ts';
-import type { Account, SignInProblem } from '../lib/types.ts';
+import type { Account, Me, SignInProblem } from '../lib/types.ts';
 import { AccountsPage } from './AccountsPage.tsx';
+import { AddMail } from './AddMail.tsx';
 import type { Added } from './App.tsx';
 import { CodesPage } from './CodesPage.tsx';
 import { useAppState, useStore } from './context.tsx';
@@ -73,7 +74,7 @@ export function Shell({ problem, added }: { problem: SignInProblem | null; added
           </div>
         )}
         {empty ? (
-          <FirstMailbox name={me.user.name} />
+          <FirstMailbox name={me.user.name} canAdd={me.canAdd} />
         ) : route.page === 'overview' ? (
           <Overview me={me} onPick={pick} />
         ) : route.page === 'accounts' ? (
@@ -145,9 +146,7 @@ function Opening({ problem, onRetry }: { problem: string | null; onRetry(): void
   );
 }
 
-function FirstMailbox({ name }: { name: string }) {
-  const store = useStore();
-  const [busy, setBusy] = useState(false);
+function FirstMailbox({ name, canAdd }: { name: string; canAdd: Me['canAdd'] }) {
   return (
     <div className="first">
       <div className="first-stamps" aria-hidden="true">
@@ -155,23 +154,19 @@ function FirstMailbox({ name }: { name: string }) {
         <Stamp color={3} name="2" size="large" />
         <Stamp color={1} name="3" size="large" />
       </div>
-      <h1>Hello {name}, add your first Outlook</h1>
-      <p>
-        You sign in on Microsoft’s own page, and your mail appears here. Then add your other Outlook, Hotmail and Live
-        accounts the same way, as many as you have.
-      </p>
-      <button
-        type="button"
-        className="button"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          await store.connect();
-          setBusy(false);
-        }}
-      >
-        {busy ? 'Opening Microsoft' : 'Add Outlook'}
-      </button>
+      <h1>Hello {name}, {canAdd.own ? 'get your email address' : 'add your first Outlook'}</h1>
+      {canAdd.own ? (
+        <p>
+          One press makes you a brand new address. What is sent to it shows up here, with the promo codes picked out. It is
+          yours for six months, and it can only receive.
+        </p>
+      ) : (
+        <p>
+          You sign in on Microsoft’s own page, and your mail appears here. Then add your other Outlook, Hotmail and Live
+          accounts the same way, as many as you have.
+        </p>
+      )}
+      <AddMail canAdd={canAdd} />
     </div>
   );
 }

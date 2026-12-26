@@ -13,15 +13,23 @@ export const SHORTEST_SECRET = 32;
 
 /** Only opens again with the same purpose: what was sealed for one mailbox is no use in another. */
 export function seal(text: string, purpose: string): string {
+  return sealBytes(Buffer.from(text), purpose);
+}
+
+export function sealBytes(content: Uint8Array, purpose: string): string {
   const iv = randomBytes(IV);
   const cipher = createCipheriv('aes-256-gcm', key(purpose), iv, { authTagLength: TAG });
   cipher.setAAD(Buffer.from(VERSION + purpose));
-  const locked = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const locked = Buffer.concat([cipher.update(content), cipher.final()]);
   return VERSION + Buffer.concat([iv, cipher.getAuthTag(), locked]).toString('base64url');
 }
 
 /** Null when it can't be opened: changed on the way, meant for something else, or APP_SECRET is a new one. */
 export function unseal(sealed: string, purpose: string): string | null {
+  return unsealBytes(sealed, purpose)?.toString('utf8') ?? null;
+}
+
+export function unsealBytes(sealed: string, purpose: string): Buffer | null {
   if (!sealed.startsWith(VERSION)) return null;
   const bytes = Buffer.from(sealed.slice(VERSION.length), 'base64url');
   if (bytes.length < IV + TAG) return null;
@@ -29,7 +37,7 @@ export function unseal(sealed: string, purpose: string): string | null {
   decipher.setAAD(Buffer.from(VERSION + purpose));
   decipher.setAuthTag(bytes.subarray(IV, IV + TAG));
   try {
-    return Buffer.concat([decipher.update(bytes.subarray(IV + TAG)), decipher.final()]).toString('utf8');
+    return Buffer.concat([decipher.update(bytes.subarray(IV + TAG)), decipher.final()]);
   } catch {
     return null;
   }

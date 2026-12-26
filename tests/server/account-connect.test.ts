@@ -73,7 +73,7 @@ test('a new mailbox', async () => {
   const end = await alex.addMailbox(email);
   expect(end.pathname).toBe('/');
   expect(await accounts(alex)).toEqual([
-    { id: idIn(end), email: email.toLowerCase(), nickname: null, color: 0, status: 'syncing', problem: null, unread: 0, loaded: 0, total: 2, syncedAt: null },
+    { id: idIn(end), kind: 'outlook', closesAt: null, email: email.toLowerCase(), nickname: null, color: 0, status: 'syncing', problem: null, unread: 0, loaded: 0, total: 2, syncedAt: null },
   ]);
   expect([...alex.cookies.keys()]).toEqual(['one-inbox']);
 

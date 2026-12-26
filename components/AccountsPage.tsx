@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { count, mailboxName } from '../lib/client/format.ts';
 import type { Account, Me } from '../lib/types.ts';
+import { AddMail } from './AddMail.tsx';
 import { useStore } from './context.tsx';
 import { Icon } from './ui/Icon.tsx';
 import { Menu, type MenuItem } from './ui/Menu.tsx';
@@ -13,15 +14,8 @@ type Asking = { what: 'edit' | 'disconnect'; account: Account } | { what: 'delet
 export function AccountsPage({ me }: { me: Me }) {
   const store = useStore();
   const [asking, setAsking] = useState<Asking | null>(null);
-  const [adding, setAdding] = useState(false);
   const close = () => setAsking(null);
   const { demo } = store.api;
-
-  const add = async () => {
-    setAdding(true);
-    await store.connect();
-    setAdding(false);
-  };
 
   return (
     <div className="accounts">
@@ -35,11 +29,11 @@ export function AccountsPage({ me }: { me: Me }) {
             <Mailbox key={account.id} account={account} ask={setAsking} />
           ))}
         </ul>
-        <button type="button" className="button wide" disabled={adding} onClick={() => void add()}>
-          <Icon name="plus" size={20} />
-          {adding ? 'Opening Microsoft' : 'Add a mailbox'}
-        </button>
-        <p className="hint">Outlook, Hotmail, Live and Microsoft 365. There is no limit. You sign in on Microsoft’s own page each time.</p>
+        <AddMail canAdd={me.canAdd} className="button wide" />
+        {me.canAdd.own && <p className="hint">The site makes you an address of your own. You can have one at a time, for six months.</p>}
+        {me.canAdd.outlook && (
+          <p className="hint">Outlook, Hotmail, Live and Microsoft 365. There is no limit. You sign in on Microsoft’s own page each time.</p>
+        )}
       </section>
 
       <section>
@@ -90,9 +84,13 @@ export function AccountsPage({ me }: { me: Me }) {
       {asking?.what === 'edit' && <EditSheet account={asking.account} onClose={close} />}
       {asking?.what === 'disconnect' && (
         <Sure
-          title={`Disconnect ${mailboxName(asking.account)}?`}
-          text="Its emails and codes disappear from here. Nothing changes in Outlook, and you can add it again whenever you like."
-          yes="Disconnect"
+          title={`${asking.account.kind === 'own' ? 'Close' : 'Disconnect'} ${mailboxName(asking.account)}?`}
+          text={
+            asking.account.kind === 'own'
+              ? `Its emails are deleted for good, and nobody gets this address again. You can only get a new one from ${closingDay(asking.account)}.`
+              : 'Its emails and codes disappear from here. Nothing changes in Outlook, and you can add it again whenever you like.'
+          }
+          yes={asking.account.kind === 'own' ? 'Close it' : 'Disconnect'}
           no="Keep it"
           run={() => store.disconnect(asking.account)}
           onClose={close}
@@ -101,7 +99,7 @@ export function AccountsPage({ me }: { me: Me }) {
       {asking?.what === 'delete' && (
         <Sure
           title="Delete everything here?"
-          text="All your mailboxes are disconnected, and everything this site keeps about you is deleted at once. Your emails stay in Outlook as they are."
+          text="All your mailboxes are disconnected, and everything this site keeps about you is deleted at once. Emails in Outlook stay as they are. Emails at an address from this site are gone for good."
           yes="Delete everything"
           no="Keep my inbox"
           run={() => store.deleteMe()}
@@ -117,8 +115,8 @@ function Mailbox({ account, ask }: { account: Account; ask(asking: Asking): void
   const broken = account.status === 'reconnect';
   const items: MenuItem[] = [
     { label: 'Name and colour', icon: 'rename', run: () => ask({ what: 'edit', account }) },
-    ...(broken ? [] : [{ label: 'Load its mail again', icon: 'refresh' as const, run: () => void store.rescan(account) }]),
-    { label: 'Disconnect', icon: 'close', danger: true, run: () => ask({ what: 'disconnect', account }) },
+    ...(broken || account.kind === 'own' ? [] : [{ label: 'Load its mail again', icon: 'refresh' as const, run: () => void store.rescan(account) }]),
+    { label: account.kind === 'own' ? 'Close this address' : 'Disconnect', icon: 'close', danger: true, run: () => ask({ what: 'disconnect', account }) },
   ];
   return (
     <li>
@@ -129,6 +127,7 @@ function Mailbox({ account, ask }: { account: Account; ask(asking: Asking): void
         <p className="hint" data-bad={broken || account.status === 'error' || undefined}>
           {about(account)}
         </p>
+        {account.closesAt && <p className="hint">Closes on {closingDay(account)}. Change it before then wherever you log in with it.</p>}
         {broken && (
           <button type="button" className="button" onClick={() => void store.connect(account.id)}>
             Sign in again
@@ -140,6 +139,10 @@ function Mailbox({ account, ask }: { account: Account; ask(asking: Asking): void
       </Menu>
     </li>
   );
+}
+
+function closingDay({ closesAt }: Account): string {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(closesAt ?? 0));
 }
 
 function about(account: Account): string {

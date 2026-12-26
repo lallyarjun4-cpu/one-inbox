@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { today } from '../lib/client/api.ts';
 import { count, dayOrTime, lastDay, mailboxName } from '../lib/client/format.ts';
 import { go, hrefFor, type Route } from '../lib/client/route.ts';
 import type { Account, Me, Offer } from '../lib/types.ts';
 import { useAppState, useList, useStore } from './context.tsx';
+import { AddMail } from './AddMail.tsx';
 import { Coupon } from './Coupon.tsx';
 import { RowText } from './MessageRow.tsx';
 import { SyncLine } from './Shell.tsx';
@@ -102,15 +103,14 @@ export function Overview({ me, onPick }: { me: Me; onPick(accountId: string | un
           )}
         </section>
 
-        <Mailboxes accounts={me.accounts} codes={active} onPick={onPick} />
+        <Mailboxes canAdd={me.canAdd} accounts={me.accounts} codes={active} onPick={onPick} />
       </div>
     </div>
   );
 }
 
-function Mailboxes({ accounts, codes, onPick }: { accounts: Account[]; codes: Offer[] | null; onPick(accountId: string): void }) {
+function Mailboxes({ canAdd, accounts, codes, onPick }: { canAdd: Me['canAdd']; accounts: Account[]; codes: Offer[] | null; onPick(accountId: string): void }) {
   const store = useStore();
-  const [adding, setAdding] = useState(false);
   return (
     <section className="overview-mailboxes">
       <div className="overview-head">
@@ -144,19 +144,7 @@ function Mailboxes({ accounts, codes, onPick }: { accounts: Account[]; codes: Of
           );
         })}
       </ul>
-      <button
-        type="button"
-        className="button plain"
-        disabled={adding}
-        onClick={async () => {
-          setAdding(true);
-          await store.connect();
-          setAdding(false);
-        }}
-      >
-        <Icon name="plus" size={20} />
-        {adding ? 'Opening Microsoft' : 'Add a mailbox'}
-      </button>
+      <AddMail canAdd={canAdd} className="button plain" />
     </section>
   );
 }

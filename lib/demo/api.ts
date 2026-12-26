@@ -42,7 +42,7 @@ export function demoApi({ now = () => new Date(), wait = pause }: { now?: () => 
   }
 
   function toAccount({ id, email, nickname, color, emails: all }: DemoMailbox, status: Account['status']): Account {
-    return { id, email, nickname, color, status, problem: null, unread: 0, loaded: 0, total: all.length, syncedAt: now().toISOString() };
+    return { id, kind: 'outlook', closesAt: null, email, nickname, color, status, problem: null, unread: 0, loaded: 0, total: all.length, syncedAt: now().toISOString() };
   }
 
   function read(box: DemoMailbox, email: DemoEmail): Email {
@@ -123,6 +123,7 @@ export function demoApi({ now = () => new Date(), wait = pause }: { now?: () => 
         accounts: accounts.map(({ id }) => account(id)),
         settings: { ...settings },
         counts: { inboxUnread: unread('inbox'), promosUnread: unread('promos'), codes: codes().filter(usable).length },
+        canAdd: { outlook: true, own: !accounts.some(({ kind }) => kind === 'own') },
         sharing: true,
       };
     },
@@ -146,7 +147,7 @@ export function demoApi({ now = () => new Date(), wait = pause }: { now?: () => 
       const { summary, source, why } = find(id);
       const owner = accounts.find((one) => one.id === summary.accountId)!;
       return {
-        ...summary, html: source.html, why: summary.box === 'promos' ? (why ?? 'You moved it here.') : null, outlookUrl: null,
+        ...summary, html: source.html, why: summary.box === 'promos' ? (why ?? 'You moved it here.') : null, outlookUrl: null, canReply: true,
         to: source.to ?? [{ name: 'Alex Morgan', address: owner.email }], cc: source.cc ?? [],
         attachments: (source.attachments ?? []).map(({ name, contentType, size }, index) => ({
           id: String(index), name, contentType, size, isInline: false, contentId: null,
@@ -226,6 +227,19 @@ export function demoApi({ now = () => new Date(), wait = pause }: { now?: () => 
       if (!box) throw new ApiFailure('bad-request', 'That was the last mailbox in this demo. On the real site you can add as many as you like.');
       accounts.push(toAccount(box, 'syncing'));
       arriving.push(...box.emails.map((email) => read(box, email)));
+    },
+
+    async getAddress() {
+      await wait(400);
+      const known = accounts.find(({ kind }) => kind === 'own');
+      if (known) return account(known.id);
+      const closes = now();
+      closes.setMonth(closes.getMonth() + 6);
+      accounts.push({
+        id: 'own', kind: 'own', closesAt: closes.toISOString(), email: 'sunnyotter4821@inbox.example', nickname: null, color: 6,
+        status: 'ok', problem: null, unread: 0, loaded: 0, total: null, syncedAt: null,
+      });
+      return account('own');
     },
 
     async updateAccount(id, { nickname, color }) {

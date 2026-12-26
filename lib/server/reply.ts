@@ -25,6 +25,7 @@ interface Draft {
 
 export async function reply(userId: string, messageId: string, { text, all }: { text: string; all: boolean }): Promise<void> {
   const row = await ownMessage(userId, messageId);
+  if (row.kind === 'own') throw new Problem('bad-request', 'This address can only receive emails, not send them.');
   const outlook = graph(row.account_id);
   // `once`: if we never hear back, a second try could leave a second draft, or send a second answer.
   const draft = await outlook.call<Draft>(`/me/messages/${idInPath(row.outlook_id)}/${all ? 'createReplyAll' : 'createReply'}`, {

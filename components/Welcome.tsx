@@ -11,9 +11,9 @@ export function Welcome({ problem }: { problem: SignInProblem | null }) {
           <Stamp color={0} name="1" />
           <span>One Inbox</span>
         </p>
-        <h1>All your Outlook mail in one inbox</h1>
+        <h1>All your mail in one inbox</h1>
         <p>
-          Connect every Outlook, Hotmail and Live account you have. The promos go in a place of their own, with each promo
+          Your email in one place, on Discord and here. The promos go in a place of their own, with each promo
           code ready to copy.
         </p>
         {problem && (
@@ -30,8 +30,7 @@ export function Welcome({ problem }: { problem: SignInProblem | null }) {
           </a>
         </div>
         <p className="hint">
-          For members of our Discord server. You connect each mailbox on Microsoft’s own page, so this site never sees a
-          password. <a href="/privacy">What it keeps, and who can see it</a>
+          For members of our Discord server. You never type an email password here. <a href="/privacy">What it keeps, and who can see it</a>
         </p>
       </div>
       <Picture />

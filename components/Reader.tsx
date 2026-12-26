@@ -65,7 +65,7 @@ export function Reader({ id, route, me }: { id: string; route: Route; me: Me }) 
           <Action label="Archive" icon="archive" run={() => finish('archive')} />
           <Action label="Delete" icon="trash" run={() => finish('trash')} />
           <Action label={toPromos ? 'To Promos' : 'To inbox'} icon={toPromos ? 'promos' : 'inbox'} run={move} />
-          <Action label="Reply" icon="reply" run={() => setReplyTo('sender')} />
+          {detail?.canReply !== false && <Action label="Reply" icon="reply" run={() => setReplyTo('sender')} />}
           <Menu label="More" className="action" items={moreItems()}>
             <Icon name="more" />
             <span>More</span>
@@ -88,7 +88,7 @@ export function Reader({ id, route, me }: { id: string; route: Route; me: Me }) 
           Opening the email
         </p>
       )}
-      {detail && account && <ReplyBox detail={detail} account={account} many={many} to={replyTo} setTo={setReplyTo} />}
+      {detail?.canReply && account && <ReplyBox detail={detail} account={account} many={many} to={replyTo} setTo={setReplyTo} />}
     </div>
   );
 
@@ -96,7 +96,7 @@ export function Reader({ id, route, me }: { id: string; route: Route; me: Me }) 
     const box = toPromos ? 'promos' : 'inbox';
     return [
       { label: 'Mark as unread', icon: 'unread', run: markUnread },
-      ...(many ? [{ label: 'Reply to all', icon: 'replyAll' as const, run: () => setReplyTo('all') }] : []),
+      ...(many && detail?.canReply ? [{ label: 'Reply to all', icon: 'replyAll' as const, run: () => setReplyTo('all') }] : []),
       {
         label: `Always put ${message!.from.name} in ${toPromos ? 'Promos' : 'the inbox'}`,
         icon: toPromos ? 'promos' : 'inbox',

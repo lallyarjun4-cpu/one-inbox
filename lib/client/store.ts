@@ -485,6 +485,14 @@ export class Store {
     });
   }
 
+  async getAddress(): Promise<boolean> {
+    return this.#try(async () => {
+      const { email } = await this.api.getAddress();
+      await this.refreshMe();
+      this.toast(`${email} is yours. What is sent there shows up here.`);
+    });
+  }
+
   async updateAccount(id: string, change: { nickname?: string | null; color?: number }): Promise<boolean> {
     return this.#try(async () => {
       const account = await this.api.updateAccount(id, change);
@@ -497,7 +505,7 @@ export class Store {
       await this.api.disconnect(account.id);
       this.#set({ lists: {}, offers: { active: null, past: null, problem: null } });
       await this.refreshMe();
-      this.toast(`${account.nickname || account.email} disconnected`);
+      this.toast(`${account.nickname || account.email} ${account.kind === 'own' ? 'closed' : 'disconnected'}`);
     });
   }
 
@@ -608,7 +616,7 @@ function isOlder(a: MessageSummary, b: MessageSummary): boolean {
 }
 
 function summaryOf(detail: MessageDetail): MessageSummary {
-  const { to, cc, html, attachments, outlookUrl, why, ...summary } = detail;
+  const { to, cc, html, attachments, outlookUrl, canReply, why, ...summary } = detail;
   return summary;
 }
 

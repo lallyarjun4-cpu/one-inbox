@@ -8,7 +8,7 @@ import { db } from './db.ts';
 import { discord, DiscordRefusal, site } from './discord.ts';
 import { env } from './env.ts';
 import { secretWorks } from './login.ts';
-import { SETTINGS, settingProblem, UNREADABLE, type Setting } from './settings.ts';
+import { SETTINGS, settingProblem, UNREADABLE, WAYS_IN, type Setting } from './settings.ts';
 import { redirectUri } from './trip.ts';
 
 interface App {
@@ -39,9 +39,11 @@ export async function checkSetup(request: Request): Promise<SetupStatus> {
   }
 
   const items = SETTINGS.map((key) => ({ key, ok: !problems[key], problem: problems[key] }));
+  const optional: Setting[] = Object.values(WAYS_IN).flat();
+  const someWayIn = Object.values(WAYS_IN).some((names) => names.every((name) => !problems[name]));
   const discordWorks = app !== null && /^\d{5,25}$/.test(app.id) && !problems.DISCORD_BOT_TOKEN && !problems.DISCORD_CLIENT_SECRET;
   return {
-    ready: items.every((item) => item.ok) && Boolean(app?.serverId),
+    ready: SETTINGS.every((name) => !problems[name] || optional.includes(name)) && someWayIn && Boolean(app?.serverId),
     items,
     microsoftRedirect: redirectUri(request, 'microsoft'),
     discordRedirect: redirect,

@@ -48,7 +48,9 @@ export interface FakeDiscord {
   cancel(authorizeUrl: string): Promise<string>;
 
   /** What Discord sends when somebody types a command. Signed. */
-  command(person: FakePerson, name: string, where?: Where): Interaction;
+  command(person: FakePerson, name: string, where?: Where, options?: { name: string; value: unknown }[]): Interaction;
+  /** What the bot has written to people directly. */
+  direct: { to: string; content: string }[];
   /** What Discord sends when somebody presses a button, or picks from a list, on a message they can see. */
   press(person: FakePerson, on: Shown, label: string, where?: Where): Interaction;
   /** Shows what the site answered the way Discord would, or throws when Discord would refuse it. */
@@ -111,8 +113,9 @@ export async function startFakeDiscord(options: Options = {}): Promise<FakeDisco
     setMember: (id, member) => void (people.get(id)!.member = member),
     approve: (url, personId) => follow(url, personId),
     cancel: (url) => follow(url, 'cancel'),
-    command: (person, name, where = {}) =>
-      fake.signed({ ...common(person, null, where), type: 2, data: { id: snowflake(), name, type: 1, guild_id: where.serverId ?? fake.serverId } }),
+    direct: [],
+    command: (person, name, where = {}, options) =>
+      fake.signed({ ...common(person, null, where), type: 2, data: { id: snowflake(), name, type: 1, guild_id: where.serverId ?? fake.serverId, ...(options ? { options } : {}) } }),
     press(person, on, label, where = {}) {
       if (on.onlyFor && on.onlyFor !== person) throw new Error(`${person.username} can't see that message`);
       const parts = (on.message.components ?? []).flatMap((row) => row.components);
@@ -291,6 +294,11 @@ export async function startFakeDiscord(options: Options = {}): Promise<FakeDisco
         const person = people.get(parts[3]!);
         return person?.member ? [200, { user: userOf(person), nick: null, roles: [], joined_at: '2026-01-01T00:00:00+00:00' }] : refusal(404, 10007, 'Unknown Member');
       }
+    }
+    if (path === '/users/@me/channels' && method === 'POST') return [200, { id: `dm${body.recipient_id}`, type: 1 }];
+    if (parts[0] === 'channels' && parts[1]?.startsWith('dm') && parts[2] === 'messages' && method === 'POST') {
+      fake.direct.push({ to: parts[1].slice(2), content: body.content });
+      return [200, { id: snowflake() }];
     }
     if (parts[0] === 'channels' && parts[2] === 'messages' && method === 'POST') {
       if (parts[1] !== fake.channelId) return refusal(404, 10003, 'Unknown Channel');

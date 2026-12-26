@@ -15,8 +15,10 @@ import { env } from './env.ts';
 import { moveToPast, sortCodes } from './grab.ts';
 import { Problem, siteOrigin } from './http.ts';
 import { listMessages } from './messages.ts';
-import { addEmail, CODES, connected, EMAILS, inbox, newCodes, panel, part, pastCodes, say, type BotMessage, type Reader } from './panel.ts';
+import { allowAddress, giveAddress, makesAddresses } from './own.ts';
+import { addEmail, CODES, connected, EMAILS, getEmail, inbox, newCodes, ownAddress, panel, part, pastCodes, say, type BotMessage, type Reader } from './panel.ts';
 import { requireOwner, wakeMailboxes } from './session.ts';
+import { connectsOutlook } from './settings.ts';
 import { syncPerson } from './sync.ts';
 import { isUuid, oneLine } from './text.ts';
 
@@ -36,8 +38,8 @@ interface Interaction {
   token: string; // for filling in an answer later
   guild_id?: string;
   channel_id?: string;
-  member?: { user?: { id?: string } };
-  data?: { name?: string; custom_id?: string; values?: string[] };
+  member?: { user?: { id?: string; username?: string; global_name?: string | null } };
+  data?: { name?: string; custom_id?: string; values?: string[]; options?: { name: string; value: unknown }[] };
   message?: { flags?: number }; // the one the button is on
 }
 
@@ -52,7 +54,7 @@ export async function answerDiscord(request: Request): Promise<Response> {
     if (!event) return new Response('Not signed by Discord.', { status: 401 });
     const address = env().liveUrl ?? siteOrigin(request);
     if (event.type === PING) return send({ type: PONG });
-    if (event.type === COMMAND) return await reply(event, setUp(event, address));
+    if (event.type === COMMAND) return await reply(event, event.data?.name === 'email' ? allow(event) : setUp(event, address));
     if (event.type === BUTTON) return await reply(event, pressed(event, address));
     return new Response('Nothing this bot knows.', { status: 400 });
   } catch (error) {
@@ -116,7 +118,7 @@ async function setUp(event: Interaction, address: string): Promise<Answer> {
   if (event.data?.name !== 'setup' || !server || !channel) return { message: say('That doesn’t work here.') };
   if (!(await site()).ownerIds.includes(whoIs(event))) return { message: say('Only the owner of this bot can do that.') };
   try {
-    await discord('POST', `/channels/${encodeURIComponent(channel)}/messages`, { body: panel(address) });
+    await discord('POST', `/channels/${encodeURIComponent(channel)}/messages`, { body: panel(address, ways()) });
   } catch (error) {
     if (!(error instanceof DiscordRefusal) || (error.status !== 403 && error.status !== 404)) throw error;
     return {
@@ -129,7 +131,24 @@ async function setUp(event: Interaction, address: string): Promise<Answer> {
     oneLine(guild?.name ?? '', 100) || null,
     channel,
   ]);
+  // Commands that are newer than the last time this site was connected to Discord.
+  await tellCommands((await site()).appId).catch(report);
   return { message: say('Done. The buttons are in this channel, and everybody in this server can log in now.') };
+}
+
+const ways = () => ({ outlook: connectsOutlook(), own: makesAddresses() });
+
+/** /email, typed by the owner: whether a member may have an address made here. */
+async function allow(event: Interaction): Promise<Answer> {
+  if (!(await site()).ownerIds.includes(whoIs(event))) return { message: say('Only the owner of this bot can do that.') };
+  const option = (name: string) => event.data?.options?.find((one) => one.name === name)?.value;
+  const member = String(option('member') ?? '');
+  const allowed = option('allowed');
+  if (!/^\d{5,25}$/.test(member) || typeof allowed !== 'boolean') return { message: say('Pick a member, and whether they may have an email address.') };
+  await allowAddress(member, allowed);
+  return {
+    message: say(allowed ? `<@${member}> can have an email address here.` : `<@${member}> can’t get an email address here any more, and the one they had no longer receives anything.`),
+  };
 }
 
 async function pressed(event: Interaction, address: string): Promise<Answer> {
@@ -142,6 +161,16 @@ async function pressed(event: Interaction, address: string): Promise<Answer> {
     [to.member],
   );
   // Nobody has to log in on the site first: Discord says who they are, and adding a mailbox does the rest.
+  if (list === 'new') {
+    if (!makesAddresses()) return { message: say('This site can’t make email addresses yet.') };
+    try {
+      return { message: ownAddress(await giveAddress(person?.id ?? (await meet(event))), to) };
+    } catch (error) {
+      if (error instanceof Problem) return { message: say(error.message) };
+      throw error;
+    }
+  }
+  if (makesAddresses() && (list === 'add' ? !connectsOutlook() : !person?.mailboxes)) return { message: getEmail(to, connectsOutlook()) };
   if (list === 'add' || !person?.mailboxes) {
     await keepMessage(event);
     return { message: addEmail(person ? await listAccounts(person.id) : [], list === 'add', to) };
@@ -173,6 +202,18 @@ async function pressed(event: Interaction, address: string): Promise<Answer> {
   const accountId = isUuid(wanted) && accounts.some((account) => account.id === wanted) ? wanted : null;
   const { items, nextCursor } = await listMessages(person.id, { box: 'inbox', accountId: accountId ?? undefined, limit: 100 });
   return { message: inbox(part(items, page, EMAILS), nextCursor !== null, accountId, accounts, to) };
+}
+
+/** Somebody who has never logged in on the site. Discord says who they are, and that they are in the server. */
+async function meet(event: Interaction): Promise<string> {
+  const user = event.member?.user;
+  const names = [user?.global_name, user?.username].map((name) => oneLine(name ?? '', 100));
+  const [row] = await db.query<{ id: string }>(
+    `insert into one_inbox.users (discord_id, name) values ($1, $2)
+     on conflict (discord_id) do update set seen_at = now() returning id`,
+    [whoIs(event), names.find(Boolean) ?? 'Somebody'],
+  );
+  return row!.id;
 }
 
 const lock = (member: string) => `message to ${member}`;
@@ -211,7 +252,7 @@ async function catchUp(userId: string): Promise<void> {
   const [row] = await db.query<{ due: boolean }>(
     `select exists (
        select from one_inbox.accounts
-       where user_id = $1 and status <> 'reconnect' and coalesce(lock_until, 'epoch') < now() - interval '30 seconds'
+       where user_id = $1 and kind = 'outlook' and status <> 'reconnect' and coalesce(lock_until, 'epoch') < now() - interval '30 seconds'
      ) as due`,
     [userId],
   );
@@ -235,21 +276,31 @@ export async function connectDiscord(request: Request): Promise<void> {
   const { appId, serverId } = await asSetup(site());
   if (serverId) await requireOwner(request); // the site is in use
   const endpoint = `${liveUrl}/api/discord`;
-  await asSetup(
-    discord('PUT', `/applications/${appId}/commands`, {
-      body: [
-        {
-          name: 'setup',
-          description: 'Put the One Inbox buttons in this channel',
-          contexts: [0], // servers only
-          default_member_permissions: String(1 << 5), // only shown to people who manage the server
-        },
-      ],
-    }),
-  );
+  await asSetup(tellCommands(appId));
   // Discord tries the address before it takes it.
   await asSetup(discord('PATCH', '/applications/@me', { body: { interactions_endpoint_url: endpoint } }));
   await db.query('update one_inbox.site set endpoint = $1, updated_at = now()', [endpoint]);
+}
+
+function tellCommands(appId: string): Promise<unknown> {
+  const about = {
+    contexts: [0], // servers only
+    default_member_permissions: String(1 << 5), // only shown to people who manage the server
+  };
+  return discord('PUT', `/applications/${appId}/commands`, {
+    body: [
+      { name: 'setup', description: 'Put the One Inbox buttons in this channel', ...about },
+      {
+        name: 'email',
+        description: 'Let a member have an email address from this bot, or not',
+        options: [
+          { type: 6, name: 'member', description: 'Who', required: true },
+          { type: 5, name: 'allowed', description: 'True: they can have one. False: switch it off', required: true },
+        ],
+        ...about,
+      },
+    ],
+  });
 }
 
 async function asSetup<T>(work: Promise<T>): Promise<T> {

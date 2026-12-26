@@ -5,6 +5,7 @@ import type { Attachment } from '../types.ts';
 import { graph, idInPath, OutlookProblem, type Outlook } from './graph.ts';
 import { Problem } from './http.ts';
 import { ownMessage } from './messages.ts';
+import { openLetter } from './own.ts';
 import { oneLine, shorten } from './text.ts';
 
 export interface OutlookFile {
@@ -58,6 +59,11 @@ export async function sendAttachment(userId: string, messageId: string, attachme
   const row = await ownMessage(userId, messageId);
   // Outlook's ids are letters, digits and a few signs. Anything else can't be one.
   if (!/^[\w+/=-]{1,1000}$/.test(attachmentId)) throw new Problem('not-found', 'That file is not here any more.');
+  if (row.kind === 'own') {
+    const file = (await openLetter(row)).files.find(({ id }) => id === attachmentId);
+    if (!file) throw new Problem('not-found', 'That file is not here any more.');
+    return new Response(file.content as BodyInit, { headers: headersFor(file) });
+  }
   const outlook = graph(row.account_id);
   const path = `/me/messages/${idInPath(row.outlook_id)}/attachments/${idInPath(attachmentId)}`;
   const [about, content] = await Promise.allSettled([
@@ -68,11 +74,17 @@ export async function sendAttachment(userId: string, messageId: string, attachme
     if (content.status === 'fulfilled') await content.value.body?.cancel();
     throw notThere(about.status === 'rejected' ? about.reason : (content as PromiseRejectedResult).reason);
   }
-  const file = about.value;
+  const headers = headersFor(about.value);
+  const length = content.value.headers.get('content-length');
+  if (length && !content.value.headers.has('content-encoding')) headers.set('content-length', length);
+  return new Response(content.value.body, { headers });
+}
+
+/** Only these headers. Nothing else Microsoft or the sender says is passed on. */
+function headersFor(file: OutlookFile): Headers {
   const type = typeOf(file);
   const isPicture = PICTURES.includes(type);
-  // Only these headers. Nothing else Microsoft says is passed on.
-  const headers = new Headers({
+  return new Headers({
     'content-type': isPicture ? type : 'application/octet-stream',
     'content-disposition': disposition(isPicture ? 'inline' : 'attachment', nameOf(file)),
     'x-content-type-options': 'nosniff',
@@ -80,9 +92,6 @@ export async function sendAttachment(userId: string, messageId: string, attachme
     'cross-origin-resource-policy': 'same-origin',
     'cache-control': 'private, no-store',
   });
-  const length = content.value.headers.get('content-length');
-  if (length && !content.value.headers.has('content-encoding')) headers.set('content-length', length);
-  return new Response(content.value.body, { headers });
 }
 
 function notThere(error: unknown): unknown {

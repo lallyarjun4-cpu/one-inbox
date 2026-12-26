@@ -166,6 +166,37 @@ const STEPS: string[] = [
   );
   alter table one_inbox.adding enable row level security;
   `,
+  `
+  -- Mailboxes this site makes itself, see own.ts. They have no Outlook behind them.
+  alter table one_inbox.accounts add column kind text not null default 'outlook' check (kind in ('outlook', 'own'));
+
+  -- Every address ever given out. A row never goes, so nobody gets an address that was somebody else's.
+  create table one_inbox.addresses (
+    address text primary key,
+    member text not null,                        -- who, as a hash: see memberKey in own.ts
+    account_id uuid unique references one_inbox.accounts (id) on delete set null,
+    closes_at timestamptz not null,
+    warned_at timestamptz,
+    created_at timestamptz not null default now()
+  );
+  create index addresses_member on one_inbox.addresses (member, closes_at);
+  alter table one_inbox.addresses enable row level security;
+
+  -- Members the owner doesn't let have an address.
+  create table one_inbox.blocked (
+    member text primary key,
+    created_at timestamptz not null default now()
+  );
+  alter table one_inbox.blocked enable row level security;
+
+  -- The emails themselves, for those mailboxes only: packed and sealed.
+  create table one_inbox.letters (
+    message_id uuid primary key references one_inbox.messages (id) on delete cascade,
+    raw text not null,
+    size integer not null
+  );
+  alter table one_inbox.letters enable row level security;
+  `,
 ];
 
 export async function migrate(connection: Connection): Promise<void> {

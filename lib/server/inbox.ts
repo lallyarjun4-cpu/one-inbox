@@ -243,7 +243,7 @@ async function newButUnseen(tx: Db, mailbox: Mailbox, round: number, words: Map<
   return rows.map((row) => row.outlook_id).filter((id) => !words.has(id));
 }
 
-async function insert(tx: Db, mailbox: Mailbox, rows: EmailRow[], round: number): Promise<void> {
+export async function insert(tx: Db, mailbox: Pick<Mailbox, 'id' | 'userId'>, rows: EmailRow[], round: number): Promise<void> {
   // Order of say: moved by hand, then the person's rule for the sender, then the promo finder.
   await tx.query(
     `insert into one_inbox.messages as m (user_id, account_id, outlook_id, from_name, from_address, subject, preview,

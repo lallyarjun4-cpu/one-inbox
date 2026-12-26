@@ -33,6 +33,7 @@ any email is listed there ready to copy. Nobody can see anybody else's mail.
 | `DISCORD_CLIENT_SECRET` | yes | From the Discord app page |
 | `APP_SECRET` | yes | At least 32 random characters. Locks the saved Microsoft tokens |
 | `CRON_SECRET` | no | Protects the daily check. Vercel sends it as `Authorization: Bearer ...` |
+| `MAIL_DOMAIN`, `MAIL_SECRET` | this or Microsoft | Lets the bot make email addresses, see below |
 | `APP_URL` | no | The site's address. Worked out from the request, or from Vercel, when missing |
 | `MICROSOFT_LOGIN_BASE`, `MICROSOFT_GRAPH_BASE`, `DISCORD_BASE` | no | Tests only. Default `https://login.microsoftonline.com`, `https://graph.microsoft.com` and `https://discord.com` |
 
@@ -46,7 +47,7 @@ only the server's own connection can read them. The app creates and updates its 
 first time it runs, under an advisory lock, so there is no SQL to paste.
 
 Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_marks`, `sender_rules`,
-`shares`, `codes_seen`, `adding`.
+`shares`, `codes_seen`, `adding`, `addresses`, `blocked`, `letters`.
 
 - `site` has one row: the Discord app, the server whose members can log in, and the channel codes are
   shared in.
@@ -54,13 +55,28 @@ Tables: `site`, `users`, `sessions`, `accounts`, `messages`, `offers`, `code_mar
 - `accounts.ms_key` is `<tenant id>.<object id>` from the ID token and is unique. Mailboxes are
   recognised by this and never by email address (an address can be faked by another organisation).
 - Tokens are stored encrypted (AES-256-GCM, key derived from `APP_SECRET`, bound to the account id).
-- Email bodies are never stored. For each email: sender, subject, first lines, time, read or not,
+- Outlook email bodies are never stored. For each email: sender, subject, first lines, time, read or not,
   which box, and what the promo finder found. Bodies are fetched from Outlook when an email is opened.
 - `code_marks` remembers "used" and "remove" per person, store and code, so a rescan or the same code
   in a new email does not bring it back.
 - `codes_seen` remembers which codes somebody has been shown in Discord.
 - Somebody who has not opened the site or used the bot for 90 days (`users.seen_at`) is deleted by the
   daily check, with everything about them. Their mail in Outlook is untouched.
+
+## The site's own addresses
+
+`lib/server/own.ts`. An account of kind `own` has no Outlook behind it, so it is left out of syncing, and
+actions on its mail only change our tables. Mail arrives at Cloudflare, `docs/mail-worker.js` posts it
+as it is to `/api/mail` with `MAIL_SECRET`, and it goes through the same `toRow` and `insert` as Outlook
+mail. The raw email is kept in `letters`, gzipped and sealed with a key for that mailbox and email.
+
+- One open address per Discord member, six months. `addresses` rows are never deleted, so an address is
+  never given out twice, and closing one early gives no new one before its time is up. The member is a
+  hash with `APP_SECRET` in it, because the row outlives "Delete everything".
+- The time of an email is when it came in, never the date in it.
+- The daily check warns people by direct message two weeks before, and deletes what is over.
+- The owner's `/email` command blocks a member. Blocked and closed addresses refuse mail at once.
+- The site needs Microsoft's two settings or the two `MAIL_` ones to open, not both.
 
 ## Inside lib/server
 
